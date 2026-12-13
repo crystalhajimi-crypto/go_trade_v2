@@ -1,0 +1,43 @@
+name: Go CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Format and tracked file safety
+        run: |
+          go version
+          test -z "$(gofmt -l cmd internal)"
+          git diff --check
+          git show --check --format= HEAD
+          test -z "$(git ls-files -ci --exclude-standard)"
+      - name: Test, vet and build
+        run: |
+          go test -cover ./...
+          go vet ./...
+          go build ./...
+          go run ./cmd/gotrade -version
+          go run ./cmd/gotrade -config configs/default.example.json -check-config
+      - name: Race detector
+        if: runner.os == 'Linux'
+        run: go test -race ./...

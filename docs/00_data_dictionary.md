@@ -28,3 +28,11 @@
 | market_cache | instrument, type, latest, timestamp, freshness, window, gap | 内存，不默认建历史表 |
 
 每个实际字段实施时补齐来源字段映射、类型、单位、nullable、默认值、精度、时间语义、校验规则、索引、版本和真实样本；没有真实样本不宣称已验证。
+
+## V0.3 公共字段的实际 Go 表达
+
+- 精确数值：domain.Decimal 内部为不可变规范十进制文本，零值为未知（JSON null），真实零为 "0"；JSON 输入接受普通十进制数字或字符串，不经 float64；输出为字符串或 null。最多128个输入数字、64位小数；科学计数法、NaN、非法精度显式报错，适配器不得吞错或补零。加减乘无隐式舍入；除法显式小数位，半值远离零；超限报错。规范化文本不保留原始尾零，来源原始 payload 和合约精度必须另存。此初始实现不是交易所下单精度规则。
+- SourceTraderKey = source + source_trader_id；InstrumentKey = venue + market + contract_type + symbol，字段非空，适配器负责标准化；合约历史版本、稳定内部ID映射与唯一约束尚未建表。
+- 时间 domain.Timestamp：RFC3339 JSON 字符串，UTC 规范输出；未知为 null；不把 event_time 或 source_time 填作 available_at。EvidenceTimes 有六个字段及初步可用性检查。
+- Quality 独立于数值；known、estimated 需要数值；unknown、missing、unsupported 不允许数值；stale/conflict 保留原值或空并要求原因。业务消费者必须校验质量及时间，不可只看数值是否存在。
+- 实际数据库字段、金额币种/单位约束及索引由后续模块补齐；没有真实来源样本不宣称字段映射已经验收。

@@ -24,3 +24,10 @@
 .vscode/
 .DS_Store
 Thumbs.db
+/configs/local.*
+/configs/local/
+*.db-journal
+*.sqlite-journal
+*.sqlite3-journal
+*.p12
+*.pfx
