@@ -81,3 +81,7 @@ desktop/ web/ deploy/   后续阶段
 ## V0.4–V0.5 存储及任务基础（2026-12-13）
 
 新增 internal/storage（SQLite、迁移、事务、备份及审计）、internal/scheduler（持久任务状态）、internal/telemetry（单写者有界 JSON 日志）。scheduler 依赖 domain 和 storage；domain 不依赖 SQLite。cmd/gotrade db 子命令显式初始化、检查、备份、恢复及过期任务恢复；默认启动仍不打开任何数据库、不启动采集或实盘。V0.5 只提供任务状态机及短事务，实际调度循环、网络取消/限流、来源预算和业务采集由 M01/M02/M08 实施。SQLite 连接单写者池 + IMMEDIATE 事务 + WAL，外部进程竞争依靠 SQLite 锁；不可假设跨库原子事务。V0.6–V0.7 尚未开始，真实旧库盘点与切换演练仍为退出条件。
+
+## V0.6–V0.7 离线审计与 M00 退出
+
+新增 internal/legacy（只读离线审计、候选映射、字节级备份验证）及 CLI legacy 子命令，不使用 V2 可写 Open 初始化旧库，不修改旧仓库。domain 的 import 边界增加自动测试。真实旧库及用户本机仍须按 [迁移与验收手册](00_legacy_migration.md) 验收。M01 业务写入迁移及 M02 行情接入暂不启动。

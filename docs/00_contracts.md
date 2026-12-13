@@ -56,3 +56,7 @@ Signal 核心：ID、source/type、instrument、direction（可中性/未知）�
 | telemetry.Open / Logger / Close | 单进程单路径、当前+前一代各自 maxBytes；超限记录拒绝；slog best-effort 非持久审计 |
 
 此批不提供完整 EvidenceRepository 或自动任务 worker；消费者须实现真实证据存储及请求前准入、共享来源限流、续租与优雅停止。系统时钟需正确同步，不用回测时钟调度生产任务。备用库恢复后禁止旧新实例同时执行。
+
+## V0.7 离线迁移前置契约
+
+legacy.Audit(ctx,path) -> Report：仅静止独立 SQLite 文件，拒绝 sidecar，前后 SHA256 一致性；完整性失败返回错误，外键违例计数显式。legacy.Backup(ctx,source,destination) -> Report：完整性/外键/字节校验，独占新路径发布，不覆盖。legacy.MappingPlan(ctx,path) -> Mapping：主库候选来源键、旧ID、证据数、可空 EvidenceRef、历史排名行数与源 SHA256；不提供授权或实际导入。CLI legacy verify 对两份离线副本做 SHA256/大小/完整性/外键核验。M01 按手册实现业务证据导入与共享准入。

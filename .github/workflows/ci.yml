@@ -56,6 +56,7 @@ jobs:
           go build -mod=readonly ./...
           go run ./cmd/gotrade -version
           go run ./cmd/gotrade -config configs/default.example.json -check-config
+          go run ./cmd/gotrade legacy -help
       - name: Race detector
         if: runner.os == 'Linux'
         run: go test -mod=readonly -race ./...

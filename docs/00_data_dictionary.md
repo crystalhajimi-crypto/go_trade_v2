@@ -47,3 +47,7 @@
 | audit_event | id INTEGER PK、occurred_at_ms INTEGER UTC、actor/action/subject TEXT（每字段限256字节，非秘密标识）；按id分页 |
 
 任务预算为明确配置的计数额度，不是未知市场数据；游标、水位未知保留 SQL NULL。已知水位不可退回 NULL。真实证据字段及迁移映射尚未建表。
+
+## V0.7 旧库审计输出
+
+Report 包含 SHA256/Bytes/UserVersion/ApplicationID/IntegrityOK/ForeignKeyViolations、表名/分类/行数/列名类型/PK/非空/索引及 InvalidJSON 计数、视图名。Mapping 中 Source+SourceID 为来源键；LegacyTraderID 仅溯源；Qualification 为 historical_top100_candidate/historical_911quant_candidate/unverified；EvidenceRef 为旧 run_id 或 radar_record.id（未命中为 null），EvidenceCount/HistoricalRankRows 是实际查询行数。候选不等于永久资格最终入库；未发布的历史证据不能因未验证而丢弃。
