@@ -24,13 +24,26 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Format and tracked file safety
+      - name: Go version and format
         run: |
           go version
-          test -z "$(gofmt -l cmd internal)"
+          git ls-files --eol -- '*.go'
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            printf 'Unformatted Go files:\n%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Git whitespace check
+        run: |
           git diff --check
           git show --check --format= HEAD
-          test -z "$(git ls-files -ci --exclude-standard)"
+      - name: Tracked file safety
+        run: |
+          ignored="$(git ls-files -ci --exclude-standard)"
+          if [ -n "$ignored" ]; then
+            printf 'Tracked ignored files:\n%s\n' "$ignored"
+            exit 1
+          fi
       - name: Test, vet and build
         run: |
           go test -cover ./...

@@ -26,3 +26,9 @@
 - 正式 Go 1.25 CI/Linux、Windows及用户本机构建待确认；未运行真实接口、真实库、迁移、长期资源测试。配置的预算尚无实际执行器。任务取消、优雅退出、持久租约、备份恢复随 V0.4–V0.5 实施。
 - 实际 commit、变更文件及行数以本分支 Git 比较和 PR 为准；合并前核对正式 CI 结果，不关闭整个 Issue #1。
 - 下一批 V0.4–V0.5：SQLite 存储及迁移机制、任务状态和审计；V0.6–V0.7：旧库真实盘点、只读迁移方案和集成验收。
+
+## 2026-12-13 · V0.3 跨平台 CI 修复（PR #11）
+
+- 原提交 9a00576 的 [Push CI #1](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49043447253) 与 [PR CI #2](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49043496823)：Ubuntu Go 1.25.0 测试、vet、build、CLI、race 均通过；Windows Go 1.25.0 在组合格式/文件安全检查退出，未运行后续测试。原日志未打印具体失败文件，CRLF 转换是优先排查原因，不能作为已证实根因。
+- 新增 .gitattributes 强制源码及配置 LF；拆开格式、空白及已跟踪忽略文件检查，打印失败文件和 Go 文件换行状态，不跳过任何检查。业务代码不变。
+- 修复提交的 Linux/Windows push 与 PR CI 结果以实际 Actions 记录为准；双平台通过前不合并、不进入 V0.4–V0.5。用户本机及真实数据验证仍未执行。
