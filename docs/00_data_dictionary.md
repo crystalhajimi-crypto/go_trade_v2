@@ -36,3 +36,14 @@
 - 时间 domain.Timestamp：RFC3339 JSON 字符串，UTC 规范输出；未知为 null；不把 event_time 或 source_time 填作 available_at。EvidenceTimes 有六个字段及初步可用性检查。
 - Quality 独立于数值；known、estimated 需要数值；unknown、missing、unsupported 不允许数值；stale/conflict 保留原值或空并要求原因。业务消费者必须校验质量及时间，不可只看数值是否存在。
 - 实际数据库字段、金额币种/单位约束及索引由后续模块补齐；没有真实来源样本不宣称字段映射已经验收。
+
+## V0.5 实际 SQLite schema 1
+
+| 表 | 字段及约束 |
+|---|---|
+| schema_migrations | version INTEGER PK、checksum TEXT、applied_at_ms INTEGER UTC |
+| task_state | job_id TEXT PK、scope TEXT、status 六态；cursor TEXT NULL、watermark INTEGER NULL（每任务单调序号/毫秒，业务模块声明口径）；budget_limit/used 非负整数、generation 整数；owner/lease_until_ms 仅 running 非空；retry_at_ms NULL、updated_at_ms INTEGER UTC |
+| task_receipt | (job_id,operation_id) 复合PK，外键 task_state；digest 为规范 Page JSON 的 SHA256，含实际 payload SHA256、期望/下一游标、水位；不保存原始 payload |
+| audit_event | id INTEGER PK、occurred_at_ms INTEGER UTC、actor/action/subject TEXT（每字段限256字节，非秘密标识）；按id分页 |
+
+任务预算为明确配置的计数额度，不是未知市场数据；游标、水位未知保留 SQL NULL。已知水位不可退回 NULL。真实证据字段及迁移映射尚未建表。

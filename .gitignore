@@ -31,3 +31,4 @@ Thumbs.db
 *.sqlite3-journal
 *.p12
 *.pfx
+.gotrade-snapshot-*/

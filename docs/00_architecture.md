@@ -77,3 +77,7 @@ desktop/ web/ deploy/   后续阶段
 基础目录实际新增 internal/domain（标识、方向、质量、错误、Decimal、Timestamp、Clock）和 internal/config（严格配置），cmd/gotrade 只做命令解析及配置检查。当前纯标准库，不新增第三方依赖；不启动常驻服务、采集器、数据库或策略。具体数据源接口及存储由实际消费者和 V0.4/V1/V2 实施，禁止以语义表冒充 Go 实现。
 
 后续集中交付 V0.4–V0.5：SQLite、事务、迁移、持久任务、水位、租约及审计；V0.6–V0.7：旧库只读盘点、备份恢复演练、真实验收。M01/M02 正式接入仍以 M00 退出门槛为准。V0.1–V0.3 仅为工程及领域基础，不是完整 M00 验收。
+
+## V0.4–V0.5 存储及任务基础（2026-12-13）
+
+新增 internal/storage（SQLite、迁移、事务、备份及审计）、internal/scheduler（持久任务状态）、internal/telemetry（单写者有界 JSON 日志）。scheduler 依赖 domain 和 storage；domain 不依赖 SQLite。cmd/gotrade db 子命令显式初始化、检查、备份、恢复及过期任务恢复；默认启动仍不打开任何数据库、不启动采集或实盘。V0.5 只提供任务状态机及短事务，实际调度循环、网络取消/限流、来源预算和业务采集由 M01/M02/M08 实施。SQLite 连接单写者池 + IMMEDIATE 事务 + WAL，外部进程竞争依靠 SQLite 锁；不可假设跨库原子事务。V0.6–V0.7 尚未开始，真实旧库盘点与切换演练仍为退出条件。

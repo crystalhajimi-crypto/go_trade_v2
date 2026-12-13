@@ -2,7 +2,7 @@
 
 基于 Go 的数据优先、多数据源量化交易研究平台。研究真实交易员的成功与失败，结合市场环境形成可验证的交易优势，以历史回测和实时模拟检验策略，而非单纯跟单。
 
-**当前阶段：V0.1–V0.3 工程及领域基础实现，正式验收待完成。业务功能尚未实现；禁止真实资金订单。**
+**当前阶段：V0.1–V0.5 工程、领域、存储及任务基础实现，正式验收待完成。业务功能尚未实现；禁止真实资金订单。**
 
 ## 项目原则
 
@@ -46,6 +46,22 @@ go run ./cmd/gotrade -version
 go run ./cmd/gotrade -config configs/default.example.json -check-config
 ```
 
-当前入口支持版本、帮助、严格配置检查，不采集、不写数据库、不运行策略。配置默认值为 research、市场缓存512MiB、历史临时文件2048MiB（尚未实际强制限额）。配置优先级：默认值 → 非敏感JSON文件 → GOTRADE_MODE、GOTRADE_MARKET_CACHE_MIB、GOTRADE_HISTORY_TEMP_MIB、GOTRADE_REAL_TRADING_ENABLED、GOTRADE_PERSIST_MARKET_SNAPSHOTS 环境变量。真实交易及连续市场快照配置必须为 false。CLI 退出码 0 成功、1 配置错误、2 参数错误。Go 1.25 为初始建议最低版本，需按本地及CI验证；不强制升级既有更高版本。真实数据、凭据、本地配置和临时历史文件禁止提交。
+当前入口支持版本、帮助、严格配置检查，默认启动不采集、不写数据库、不运行策略；仅显式 db 子命令操作 V2 数据库。配置默认值为 research、市场缓存512MiB、历史临时文件2048MiB（尚未实际强制限额）。配置优先级：默认值 → 非敏感JSON文件 → GOTRADE_MODE、GOTRADE_MARKET_CACHE_MIB、GOTRADE_HISTORY_TEMP_MIB、GOTRADE_REAL_TRADING_ENABLED、GOTRADE_PERSIST_MARKET_SNAPSHOTS 环境变量。真实交易及连续市场快照配置必须为 false。CLI 退出码 0 成功、1 配置错误、2 参数错误。Go 1.25 为初始建议最低版本，需按本地及CI验证；不强制升级既有更高版本。真实数据、凭据、本地配置和临时历史文件禁止提交。
 
 旧项目：[go_trade](https://github.com/crystalhajimi-crypto/go_trade)。不得覆盖、删除或直接在旧库上执行新迁移。
+
+## V0.5 数据库管理（仅新 V2 库，路径不得指向旧项目）
+
+先创建新项目 data 目录；以下命令仅使用独立示例文件，不能覆盖已存在文件。
+
+```powershell
+New-Item -ItemType Directory -Force data
+go run ./cmd/gotrade db init data/v2-demo.db
+go run ./cmd/gotrade db check data/v2-demo.db
+go run ./cmd/gotrade db backup data/v2-demo.db data/v2-demo-backup.db
+go run ./cmd/gotrade db restore data/v2-demo-backup.db data/v2-demo-restored.db
+go run ./cmd/gotrade db check data/v2-demo-restored.db
+go run ./cmd/gotrade db recover data/v2-demo-restored.db
+```
+
+check 会通过 V2 Open（检查并应用受信任的兼容迁移），并非旧库只读盘点工具。恢复不会覆盖任何现有库；切换实际库之前必须停写、完整对账并核对备份后预算。硬链接不支持的文件系统安全拒绝发布。当前任务状态和日志基础不代表采集 worker 已实现。

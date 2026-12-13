@@ -1,18 +1,28 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/crystalhajimi-crypto/go_trade_v2/internal/config"
 )
 
-const version = "0.3.0-dev"
+const version = "0.5.0-dev"
 
 func run(args []string, stdout, stderr io.Writer, lookup func(string) (string, bool)) int {
+	return runContext(context.Background(), args, stdout, stderr, lookup)
+}
+
+func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, lookup func(string) (string, bool)) int {
+	if len(args) > 0 && args[0] == "db" {
+		return runDB(ctx, args[1:], stdout, stderr)
+	}
 	flags := flag.NewFlagSet("gotrade", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	showVersion := flags.Bool("version", false, "print GoTrade version")
@@ -41,8 +51,13 @@ func run(args []string, stdout, stderr io.Writer, lookup func(string) (string, b
 		fmt.Fprintf(stdout, "configuration valid: mode=%s (budgets declared, not enforced)\n", cfg.Mode)
 		return 0
 	}
-	fmt.Fprintln(stdout, "GoTrade V2: foundation only; no collectors, storage or trading enabled.")
+	fmt.Fprintln(stdout, "GoTrade V2: foundation only; no collectors or trading enabled; use db for explicit storage commands.")
 	flags.PrintDefaults()
 	return 0
 }
-func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.LookupEnv)) }
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := runContext(ctx, os.Args[1:], os.Stdout, os.Stderr, os.LookupEnv)
+	stop()
+	os.Exit(code)
+}
