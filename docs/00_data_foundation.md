@@ -19,7 +19,7 @@
 
 ## 交易员原始数据
 
-永久研究资格为 Binance 历史 Top100 与 911Quant 历史交易员。普通从未 Top100 的 Top1000 只保留榜单自然返回字段，不请求详情、订单、仓位、跟单者。退出榜单不撤销历史资格；收藏/自动关注/观察池/恢复/手动补采不能绕过。旧项目文档的手动授予例外不自动继承；是否增设显式审计例外待用户确认，默认关闭。
+永久研究资格为 Binance 历史 Top100 与 911Quant 历史交易员。普通从未 Top100 的 Top1000 只保留榜单自然返回字段，不请求详情、订单、仓位、跟单者。退出榜单不撤销历史资格；活跃深采授权按 ADR-024 动态降频、归档和回归恢复，永久资格不等同永久主动采集；收藏/自动关注/观察池/恢复/手动补采不能绕过。旧项目文档的手动授予例外不自动继承；是否增设显式审计例外待用户确认，默认关闭。
 
 Binance 旧适配基础 /bapi/futures/v1/friendly/future/copy-trade：POST /home-page/query-list、GET /lead-portfolio/detail、POST /lead-portfolio/order-history、/lead-portfolio/position-history、/lead-portfolio/copy-traders；另有 /bapi/futures/v1/public/future/smart-money/signal/overview。保存榜单周期/口径/排序、批次、原始JSON、分页/游标、字段缺失与修订。BAPI 非稳定授权交易契约，实际能力须重新验证。
 
