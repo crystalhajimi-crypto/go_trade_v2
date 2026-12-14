@@ -136,17 +136,15 @@ func BusinessPair(ctx context.Context, mainPath, holdingsPath, stagePath, destin
 	if err := separatePaths(mainPath, holdingsPath, stagePath, destination); err != nil {
 		return out, err
 	}
-	report, err := ArchivePair(ctx, mainPath, holdingsPath, stagePath, true)
-	if err != nil {
-		return out, err
-	}
-	mapping, err := MappingPlan(ctx, mainPath)
+	var mapping Mapping
+	report, err := archivePair(ctx, mainPath, holdingsPath, stagePath, true, &mapping)
 	if err != nil {
 		return out, err
 	}
 	if mapping.DatabaseSHA256 != report.MainSHA256 {
 		return out, fmt.Errorf("source changed")
 	}
+	progress(ctx, "business: revalidate historical proofs", 0, 0)
 	var proofs []HistoricalProof
 	err = inspect(ctx, mainPath, func(db *sql.DB, hash string, _ int64) error {
 		if hash != report.MainSHA256 {
@@ -170,6 +168,7 @@ func BusinessPair(ctx context.Context, mainPath, holdingsPath, stagePath, destin
 			out.PendingProofs = append(out.PendingProofs, proof)
 		}
 	}
+	progress(ctx, "business: open existing or new destination", 0, 0)
 	dst, err := openBusiness(ctx, destination, lineage, verifyOnly)
 	if err != nil {
 		return out, err
@@ -178,6 +177,7 @@ func BusinessPair(ctx context.Context, mainPath, holdingsPath, stagePath, destin
 	if err := beginBusinessImport(ctx, dst, out.ImportID, report, verifyOnly); err != nil {
 		return out, err
 	}
+	progress(ctx, "business: compare historical proofs", 0, int64(len(proofs)))
 	if err := saveHistoricalProofs(ctx, dst, out.ImportID, proofs, verifyOnly, out.ProofCounts); err != nil {
 		return out, err
 	}
@@ -208,6 +208,7 @@ func BusinessPair(ctx context.Context, mainPath, holdingsPath, stagePath, destin
 			return out, err
 		}
 	}
+	progress(ctx, "business: integrity and foreign keys", 0, 0)
 	if err := dst.Check(ctx); err != nil {
 		return out, err
 	}
@@ -219,18 +220,10 @@ func BusinessPair(ctx context.Context, mainPath, holdingsPath, stagePath, destin
 		if n != len(out.Tables) {
 			return fmt.Errorf("manifest count mismatch")
 		}
-		for _, proof := range proofs {
-			if proof.State != "historical_verified" {
-				continue
-			}
-			var matches int
-			if err := c.QueryRowContext(ctx, "SELECT count(*) FROM m01_import_row i JOIN m01_legacy_revision v ON v.row_key=i.row_key AND v.revision=i.revision JOIN m01_raw_evidence e ON e.id=v.evidence_id WHERE i.import_id=? AND e.source=? AND e.source_id=? AND e.raw_hash=?", out.ImportID, proof.Source, proof.SourceID, proof.RawSHA256).Scan(&matches); err != nil {
-				return err
-			}
-			if matches == 0 {
-				return fmt.Errorf("historical proof has no imported raw evidence")
-			}
+		if err := checkProofLinks(ctx, c, out.ImportID, proofs); err != nil {
+			return err
 		}
+		progress(ctx, "business: final totals", 0, 0)
 		for query, target := range map[string]*int64{
 			"SELECT count(*) FROM m01_source_identity": &out.TotalIdentities,
 			"SELECT count(*) FROM m01_raw_evidence":    &out.TotalRawEvidence,
@@ -260,6 +253,7 @@ func BusinessPair(ctx context.Context, mainPath, holdingsPath, stagePath, destin
 	if err != nil {
 		return out, err
 	}
+	progress(ctx, "business: complete", 0, 0)
 	out.Complete = true
 	return out, nil
 }
@@ -408,6 +402,8 @@ func nullable(s string) any {
 
 func businessTable(ctx context.Context, src *sql.DB, dst *storage.DB, out *BusinessReport, table ArchiveTable, identities map[[2]string]bool, verifyOnly bool) (BusinessTableReport, error) {
 	result := BusinessTableReport{Library: table.Library, Name: table.Table.Name, Disposition: table.Disposition, SourceRows: table.Table.Rows}
+	stage := "business: " + table.Library + "/" + table.Table.Name
+	progress(ctx, stage, 0, result.SourceRows)
 	manifest, err := json.Marshal(table.Table)
 	if err != nil {
 		return result, err
@@ -431,8 +427,15 @@ func businessTable(ctx context.Context, src *sql.DB, dst *storage.DB, out *Busin
 		return result, err
 	}
 	if table.Disposition != "retain_old_only" {
+		prefix, prefixErr := committedPrefix(ctx, dst, out.ImportID, table.Library, table.Table.Name, result.SourceRows)
+		if prefixErr != nil {
+			return result, prefixErr
+		}
+		progress(ctx, fmt.Sprintf("%s (existing prefix %d; rechecking)", stage, prefix), 0, result.SourceRows)
 		err = scanArchiveRows(ctx, src, table.Table, func(page []archiveRow) error {
-			return businessPage(ctx, dst, verifyOnly, func(q archiveQuery, tx *sql.Tx) error {
+			readOnly := verifyOnly || page[len(page)-1].Ordinal <= prefix
+			err := businessPage(ctx, dst, readOnly, func(q archiveQuery, tx *sql.Tx) error {
+				mapped := make([]businessReadback, 0, len(page))
 				for _, row := range page {
 					m, err := mapBusinessRow(out.Lineage, table.Library, table.Table, row)
 					if err != nil {
@@ -473,12 +476,23 @@ func businessTable(ctx context.Context, src *sql.DB, dst *storage.DB, out *Busin
 							out.TimeCoverage[key] = coverage
 						}
 					}
-					if err := storeBusinessRow(ctx, q, tx, out.ImportID, table.Library, table.Table.Name, row, m); err != nil {
+					v, err := prepareBusinessReadback(row, m)
+					if err != nil {
 						return err
 					}
+					if tx != nil {
+						if err := writeBusinessRow(ctx, tx, out.ImportID, table.Library, table.Table.Name, v); err != nil {
+							return err
+						}
+					}
+					mapped = append(mapped, v)
 				}
-				return nil
+				return verifyBusinessPage(ctx, q, out.ImportID, table.Library, table.Table.Name, mapped)
 			})
+			if err == nil {
+				progress(ctx, stage, result.Mapped+result.Quarantined, result.SourceRows)
+			}
+			return err
 		})
 		if err != nil {
 			return result, err
@@ -497,68 +511,8 @@ func businessTable(ctx context.Context, src *sql.DB, dst *storage.DB, out *Busin
 		}
 		return nil
 	})
+	if err == nil {
+		progress(ctx, stage+" checked", result.Mapped+result.Quarantined, result.SourceRows)
+	}
 	return result, err
-}
-
-func storeBusinessRow(ctx context.Context, q archiveQuery, tx *sql.Tx, importID, library, table string, row archiveRow, m businessRow) error {
-	var evidenceID string
-	if m.Issue == "" && m.RawKind == "raw_json" && m.Source != "" && m.SourceID != "" && len(m.Raw) != 0 {
-		rawHash := archiveHash(m.Raw)
-		evidenceID = hashParts(m.Source, m.SourceID, m.Dataset, m.RecordKey, rawHash)
-		if tx != nil {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO m01_raw_evidence VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING", evidenceID, m.Source, m.SourceID, m.Dataset, m.RecordKey, rawHash, m.Raw); err != nil {
-				return err
-			}
-		}
-		var source, id, dataset, key, hash string
-		var payload []byte
-		if err := q.QueryRowContext(ctx, "SELECT source,source_id,dataset,record_key,raw_hash,payload FROM m01_raw_evidence WHERE id=?", evidenceID).Scan(&source, &id, &dataset, &key, &hash, &payload); err != nil {
-			return err
-		}
-		if source != m.Source || id != m.SourceID || dataset != m.Dataset || key != m.RecordKey || hash != rawHash || string(payload) != string(m.Raw) {
-			return fmt.Errorf("raw evidence conflict")
-		}
-	}
-	fields, err := json.Marshal(m.Fields)
-	if err != nil {
-		return err
-	}
-	times, err := json.Marshal(m.Times)
-	if err != nil {
-		return err
-	}
-	if tx != nil {
-		_, err := tx.ExecContext(ctx, `INSERT INTO m01_legacy_revision
-(row_key,revision,library,table_name,source,source_id,dataset,record_key,observed_at,available_at,raw_kind,evidence_id,payload,field_checks,time_checks,issue)
-VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?) ON CONFLICT(row_key,revision) DO NOTHING`, m.Key, m.Revision, library, table, nullable(m.Source), nullable(m.SourceID), m.Dataset, m.RecordKey, m.ObservedAt, m.RawKind, nullable(evidenceID), row.Payload, fields, times, m.Issue)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO m01_import_row VALUES(?,?,?,?,?,?) ON CONFLICT(import_id,library,table_name,ordinal) DO NOTHING", importID, library, table, row.Ordinal, m.Key, m.Revision); err != nil {
-			return err
-		}
-	}
-	var payload, actualFields, actualTimes []byte
-	var actualLib, actualTable, dataset, recordKey, kind, issue string
-	var source, sourceID, observed, available, evidence sql.NullString
-	err = q.QueryRowContext(ctx, `SELECT library,table_name,source,source_id,dataset,record_key,observed_at,available_at,raw_kind,evidence_id,payload,field_checks,time_checks,issue
-FROM m01_legacy_revision WHERE row_key=? AND revision=?`, m.Key, m.Revision).Scan(&actualLib, &actualTable, &source, &sourceID, &dataset, &recordKey, &observed, &available, &kind, &evidence, &payload, &actualFields, &actualTimes, &issue)
-	if err != nil {
-		return err
-	}
-	if actualLib != library || actualTable != table || source.String != m.Source || source.Valid != (m.Source != "") ||
-		sourceID.String != m.SourceID || sourceID.Valid != (m.SourceID != "") || dataset != m.Dataset || recordKey != m.RecordKey ||
-		observed.Valid != (m.ObservedAt != nil) || m.ObservedAt != nil && observed.String != *m.ObservedAt ||
-		available.Valid || kind != m.RawKind || evidence.String != evidenceID || evidence.Valid != (evidenceID != "") ||
-		string(payload) != string(row.Payload) || string(actualFields) != string(fields) || string(actualTimes) != string(times) || issue != m.Issue {
-		return fmt.Errorf("business revision conflict")
-	}
-	var key, revision string
-	if err := q.QueryRowContext(ctx, "SELECT row_key,revision FROM m01_import_row WHERE import_id=? AND library=? AND table_name=? AND ordinal=?", importID, library, table, row.Ordinal).Scan(&key, &revision); err != nil {
-		return err
-	}
-	if key != m.Key || revision != m.Revision {
-		return fmt.Errorf("import locator conflict")
-	}
-	return nil
 }

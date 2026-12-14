@@ -95,11 +95,17 @@ func archiveDisposition(class string) string {
 // bound to their exact hashes: a different snapshot must use a different archive
 // until cross-snapshot evidence identities have been reviewed.
 func ArchivePair(ctx context.Context, mainPath, holdingsPath, destination string, verifyOnly bool) (ArchiveReport, error) {
+	return archivePair(ctx, mainPath, holdingsPath, destination, verifyOnly, nil)
+}
+
+func archivePair(ctx context.Context, mainPath, holdingsPath, destination string, verifyOnly bool, mapped *Mapping) (ArchiveReport, error) {
 	var out ArchiveReport
+	progress(ctx, "archive: audit main snapshot", 0, 0)
 	main, err := Audit(ctx, mainPath)
 	if err != nil {
 		return out, err
 	}
+	progress(ctx, "archive: audit holdings snapshot", 0, 0)
 	holdings, err := Audit(ctx, holdingsPath)
 	if err != nil {
 		return out, err
@@ -108,13 +114,18 @@ func ArchivePair(ctx context.Context, mainPath, holdingsPath, destination string
 		main.ForeignKeyViolations != 0 || holdings.ForeignKeyViolations != 0 || main.SHA256 == holdings.SHA256 {
 		return out, fmt.Errorf("unexpected legacy snapshot pair; review schema and integrity first")
 	}
-	mapping, err := MappingPlan(ctx, mainPath)
+	progress(ctx, "archive: candidate inventory", 0, 0)
+	mapping, err := mappingFromReport(ctx, mainPath, main)
 	if err != nil {
 		return out, err
 	}
 	if mapping.DatabaseSHA256 != main.SHA256 {
 		return out, fmt.Errorf("main snapshot changed")
 	}
+	if mapped != nil {
+		*mapped = mapping
+	}
+	progress(ctx, "archive: candidate review", 0, 0)
 	reviews, err := reviewCandidates(ctx, mainPath, mapping)
 	if err != nil {
 		return out, err
@@ -148,9 +159,11 @@ func ArchivePair(ctx context.Context, mainPath, holdingsPath, destination string
 			return out, err
 		}
 	}
+	progress(ctx, "archive: compare candidate rows", 0, 0)
 	if err := archiveCandidates(ctx, db, mapping, reviews, verifyOnly, out.CandidateCount); err != nil {
 		return out, err
 	}
+	progress(ctx, "archive: integrity and foreign keys", 0, 0)
 	if err := db.Check(ctx); err != nil {
 		return out, err
 	}
@@ -176,6 +189,7 @@ func ArchivePair(ctx context.Context, mainPath, holdingsPath, destination string
 			return out, err
 		}
 	}
+	progress(ctx, "archive: complete", 0, 0)
 	out.Complete = true
 	return out, nil
 }
@@ -237,10 +251,13 @@ func openArchive(ctx context.Context, path, mainHash, holdingsHash string, verif
 
 type archiveQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
 func archiveTable(ctx context.Context, src *sql.DB, dst *storage.DB, library string, table Table, verifyOnly bool) (ArchiveTable, error) {
 	out := ArchiveTable{Library: library, Table: table, Disposition: archiveDisposition(table.Class)}
+	stage := "archive: " + library + "/" + table.Name
+	progress(ctx, stage, 0, table.Rows)
 	manifest, err := json.Marshal(out)
 	if err != nil {
 		return out, err
@@ -273,6 +290,7 @@ func archiveTable(ctx context.Context, src *sql.DB, dst *storage.DB, library str
 			err := archivePage(ctx, dst, library, table.Name, page, verifyOnly)
 			if err == nil {
 				out.Archived += int64(len(page))
+				progress(ctx, stage, out.Archived, table.Rows)
 			}
 			return err
 		})
@@ -293,6 +311,9 @@ func archiveTable(ctx context.Context, src *sql.DB, dst *storage.DB, library str
 		}
 		return nil
 	})
+	if err == nil {
+		progress(ctx, stage+" checked", out.Archived, table.Rows)
+	}
 	return out, err
 }
 
@@ -417,16 +438,29 @@ func encodeCell(kind string, v any) (archiveCell, error) {
 
 func archivePage(ctx context.Context, db *storage.DB, library, name string, page []archiveRow, verifyOnly bool) error {
 	check := func(q archiveQuery) error {
-		for _, row := range page {
+		rows, err := q.QueryContext(ctx, "SELECT ordinal,digest,payload FROM m01_archive_rows WHERE library=? AND name=? AND ordinal BETWEEN ? AND ? ORDER BY ordinal", library, name, page[0].Ordinal, page[len(page)-1].Ordinal)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		n := 0
+		for rows.Next() {
+			var ordinal int64
 			var digest string
 			var payload []byte
-			err := q.QueryRowContext(ctx, "SELECT digest,payload FROM m01_archive_rows WHERE library=? AND name=? AND ordinal=?", library, name, row.Ordinal).Scan(&digest, &payload)
-			if err != nil {
+			if err := rows.Scan(&ordinal, &digest, &payload); err != nil {
 				return err
 			}
-			if digest != row.Digest || string(payload) != string(row.Payload) {
-				return fmt.Errorf("archive row %d conflicts with source", row.Ordinal)
+			if n >= len(page) || ordinal != page[n].Ordinal || digest != page[n].Digest || string(payload) != string(page[n].Payload) {
+				return fmt.Errorf("archive row %d conflicts with source", ordinal)
 			}
+			n++
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if n != len(page) {
+			return fmt.Errorf("archive page row count mismatch")
 		}
 		return nil
 	}

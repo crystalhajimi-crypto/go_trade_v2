@@ -165,3 +165,39 @@ if ($LASTEXITCODE -ne 0) { throw "restored verify failed" }
 ```
 
 剩余门槛：新批CI、真实两库全部表映射与隔离项处置、按字段金额/时间/身份和旧关联逐项核验及解释差异、业务证据库真实重复导入/备份恢复、唯一待复核身份裁决（无法补证需用户确认）、公共运行schema接入协调。暂存与业务证据库都不代表采集已实现；不生成深采授权、不启动请求、不进入V1.3、不关闭Issue #2。
+
+## 2026-12-14 · A 批真实规模迁移性能整改（PR #14）
+
+c08c7d8 双平台 CI 49302525381 / 49302542080 success；Windows 本机七包测试通过。实际 1.08GB 旧主库和 101MB holdings 的离线暂存迁移输出 Archive PASS，暂存库 2,561,744,896 bytes。业务导入 15:21:16 起，17:04 尚未返回报告；业务库 5,292,101,632 bytes，WAL 9,801,512 bytes，最后写入 16:40:27，CPU 仍增加；用户随后停止进程并保留 db/WAL/SHM。性能门槛未通过，不等同于数据损坏或业务导入通过。见 Issue #2。
+
+本次兼容原有 archive/business DDL 与摘要（逐字核对未变），不删除数据，不修改 M00 公共 migration，不引入新的运行授权或网络请求：
+
+- 固定历史资格存在性查询从选择性最高的 source/source_id/raw_hash 索引进入，经 evidence_id 和 (row_key,revision,import_id) 索引关联，LIMIT 1；不再对每个资格反复统计三表全部匹配。原证据哈希和本次导入关联条件保持不变。SQLite 3.46.1 独立内存样本 EXPLAIN 已显示三个 SEARCH，实际 Go 驱动及真实库性能仍须 CI/本机验收。新增 20,000 行固定合成样本查询计划、缺失/跨批证明拒绝测试。
+- 暂存和业务行按原有受限页批量回读；回读仍逐行校验原始 bytes、digest、字段检查、时间检查、身份、修订、关联及 NULL；同页事务中先写后验，失败回滚。现有业务导入 receipt 的连续 ordinal 前缀视为已提交批次；不跳过内容核验，已有完整页只读核验，不再执行重复 INSERT/写事务；缺失后缀继续导入，断号/冲突拒绝。保留原先已通过的快照与候选核验，不凭库大小或行数宣布完成。新增部分 receipt 后缀恢复、gap 拒绝等测试。
+- 复用本次 archive 已审计的主库报告与候选映射，减少两次重复全库 Audit；完整性、外键、源 SHA256 前后校验、原始内容与业务回读均保留。没有实现无扫描直接完成：旧版未保存独立完整阶段标记，续跑仍需读取旧快照和暂存/业务证据。
+- CLI archive/evidence-import/evidence-verify 新增 stderr 阶段、表名、行数、百分比、速度及阶段耗时，每约15秒输出心跳；stdout 仍仅最终 JSON，心跳表示程序存活，不代表行数持续变化。完整性检查等无已知总数阶段显示耗时，不虚构百分比。Ctrl+C 通过原上下文取消，保留已有事务。
+- 当前不改旧版大库的存储编码及重复载荷，不执行 VACUUM/清理、不做原地破坏性迁移。磁盘放大整改及更大真实规模性能评估仍待本机结果后统一设计，不能把本次兼容续跑视为磁盘已优化。新增代码尚需当前提交 CI 与真实库验证；PR #14 保持 draft，不进入 B 批。
+
+### 原路径恢复（仅在最新 CI 通过、旧迁移进程停止后）
+
+无需重复执行 archive 或删除任何数据文件。原 D1 旧快照保持不变；不要手动删除 SQLite WAL/SHM，不要并发访问写入。仅重新运行 evidence-import（识别现有 receipt），JSON 输出到原报告的新临时文件名；退出码成功后再执行 evidence-verify。下面仍使用原 lineage 和业务路径。
+
+```powershell
+cd D:\Projects\go_trade_v2
+git switch feature/m01-migration-v1.2
+git pull --ff-only
+$main = "data/legacy-snapshot-20261214/go_trade.db"
+$holdings = "$main.holdings.db"
+$stage = "data/m01-stage-20261214.db"
+$business = "data/m01-business-20261214.db"
+$lineage = "legacy-go-trade-main"
+go run ./cmd/gotrade legacy evidence-import $main $holdings $stage $business $lineage |
+    Out-File -Encoding utf8 audit-output/m01-business-resume.json
+if ($LASTEXITCODE -ne 0) { throw "evidence resume failed" }
+$b = Get-Content audit-output/m01-business-resume.json -Raw | ConvertFrom-Json
+$b | Select-Object Complete,TotalIdentities,TotalRawEvidence,TotalRevisions,TotalHistoricalEligible
+$b.ProofCounts
+$b.IssueCounts
+```
+
+独立 evidence-verify、资格待复核、差异处置、重复导入和恢复仍需继续验收，当前真实业务库未验收通过。

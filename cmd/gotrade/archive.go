@@ -14,7 +14,10 @@ func runArchive(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		fmt.Fprintln(stderr, "legacy archive|archive-verify <main-db> <holdings-db> <staging-db>")
 		return 2
 	}
+	ctx, stop := legacy.WithProgress(ctx, stderr)
+	defer stop()
 	report, err := legacy.ArchivePair(ctx, args[1], args[2], args[3], args[0] == "archive-verify")
+	stop()
 	if err != nil {
 		fmt.Fprintf(stderr, "offline archive operation failed: %v\n", err)
 		return 1
@@ -33,7 +36,10 @@ func runBusiness(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		fmt.Fprintln(stderr, "legacy evidence-import|evidence-verify <main-db> <holdings-db> <staging-db> <business-db> <lineage>")
 		return 2
 	}
+	ctx, stop := legacy.WithProgress(ctx, stderr)
+	defer stop()
 	report, err := legacy.BusinessPair(ctx, args[1], args[2], args[3], args[4], args[5], args[0] == "evidence-verify")
+	stop()
 	if err != nil {
 		fmt.Fprintf(stderr, "offline evidence operation failed: %v\n", err)
 		return 1

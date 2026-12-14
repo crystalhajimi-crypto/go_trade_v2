@@ -30,8 +30,12 @@ func MappingPlan(ctx context.Context, path string) (Mapping, error) {
 	if err != nil {
 		return Mapping{}, err
 	}
+	return mappingFromReport(ctx, path, report)
+}
+
+func mappingFromReport(ctx context.Context, path string, report Report) (Mapping, error) {
 	var m Mapping
-	err = inspect(ctx, path, func(db *sql.DB, hash string, _ int64) error {
+	err := inspect(ctx, path, func(db *sql.DB, hash string, _ int64) error {
 		if hash != report.SHA256 {
 			return fmt.Errorf("database changed since audit")
 		}

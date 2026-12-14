@@ -54,6 +54,26 @@ func TestBusinessPairCrossSnapshot(t *testing.T) {
 		first.ProofCounts["pending_review"] != 1 || first.ProofCounts["not_confirmed"] != 902 {
 		t.Fatal(first.ProofCounts)
 	}
+	// Simulate interruption after committed pages: the final receipt suffix
+	// is absent while deduplicated rows from earlier work remain. The old
+	// database layout is reused, and the existing prefix is checked read-only.
+	partial, err := openBusiness(ctx, dest, "same-old-db", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := partial.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("UPDATE m01_business_import SET complete=0 WHERE id=?", first.ImportID); err != nil {
+			return err
+		}
+		_, err := tx.Exec("DELETE FROM m01_import_row WHERE import_id=? AND library='main' AND table_name='trader_snapshots' AND ordinal>128", first.ImportID)
+		return err
+	}); err != nil {
+		partial.Close()
+		t.Fatal(err)
+	}
+	if err := partial.Close(); err != nil {
+		t.Fatal(err)
+	}
 	repeat, err := BusinessPair(ctx, main, holdings, stage, dest, "same-old-db", false)
 	if err != nil || repeat.TotalRevisions != first.TotalRevisions || repeat.TotalRawEvidence != first.TotalRawEvidence {
 		t.Fatal("repeat changed records", err)
