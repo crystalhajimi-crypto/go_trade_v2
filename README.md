@@ -2,7 +2,7 @@
 
 基于 Go 的数据优先、多数据源量化交易研究平台。研究真实交易员的成功与失败，结合市场环境形成可验证的交易优势，以历史回测和实时模拟检验策略，而非单纯跟单。
 
-**当前阶段：V0.1–V0.5 工程、领域、存储及任务基础实现，正式验收待完成。业务功能尚未实现；禁止真实资金订单。**
+**当前阶段：V0.1–V0.7 工程、领域、存储、任务及旧库审计工具实现，正式验收待完成。业务功能尚未实现；禁止真实资金订单。**
 
 ## 项目原则
 
@@ -65,3 +65,17 @@ go run ./cmd/gotrade db recover data/v2-demo-restored.db
 ```
 
 check 会通过 V2 Open（检查并应用受信任的兼容迁移），并非旧库只读盘点工具。恢复不会覆盖任何现有库；切换实际库之前必须停写、完整对账并核对备份后预算。硬链接不支持的文件系统安全拒绝发布。当前任务状态和日志基础不代表采集 worker 已实现。
+
+## V0.7 旧库只读审计
+
+先停旧项目全部写入者，按 [旧库迁移与验收手册](docs/00_legacy_migration.md) 制作一致的独立快照。只读工具不修改旧数据库，不删除 WAL/SHM，不导入业务数据。输出只保存在本地 data 或 audit-output，禁止提交真实数据库、报告、身份映射或限流记录。
+
+```powershell
+go run ./cmd/gotrade legacy -help
+go run ./cmd/gotrade legacy audit data/legacy-main.db
+go run ./cmd/gotrade legacy map data/legacy-main.db
+go run ./cmd/gotrade legacy backup data/legacy-main.db data/legacy-main-backup.db
+go run ./cmd/gotrade legacy verify data/legacy-main.db data/legacy-main-backup.db
+```
+
+上面为示例路径，需替换为实际快照。map 是本地候选映射，不是深采授权；旧库 D1 离线盘点及恢复演练已通过用户本机验证；真实业务导入及逐项迁移对账仍归 M01。M00 合并及最终 CI 以 Issue #1 为准。

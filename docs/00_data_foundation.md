@@ -19,7 +19,7 @@
 
 ## 交易员原始数据
 
-永久研究资格为 Binance 历史 Top100 与 911Quant 历史交易员。普通从未 Top100 的 Top1000 只保留榜单自然返回字段，不请求详情、订单、仓位、跟单者。退出榜单不撤销历史资格；收藏/自动关注/观察池/恢复/手动补采不能绕过。旧项目文档的手动授予例外不自动继承；是否增设显式审计例外待用户确认，默认关闭。
+永久研究资格为 Binance 历史 Top100 与 911Quant 历史交易员。普通从未 Top100 的 Top1000 只保留榜单自然返回字段，不请求详情、订单、仓位、跟单者。退出榜单不撤销历史资格；活跃深采授权按 ADR-024 动态降频、归档和回归恢复，永久资格不等同永久主动采集；收藏/自动关注/观察池/恢复/手动补采不能绕过。旧项目文档的手动授予例外不自动继承；是否增设显式审计例外待用户确认，默认关闭。
 
 Binance 旧适配基础 /bapi/futures/v1/friendly/future/copy-trade：POST /home-page/query-list、GET /lead-portfolio/detail、POST /lead-portfolio/order-history、/lead-portfolio/position-history、/lead-portfolio/copy-traders；另有 /bapi/futures/v1/public/future/smart-money/signal/overview。保存榜单周期/口径/排序、批次、原始JSON、分页/游标、字段缺失与修订。BAPI 非稳定授权交易契约，实际能力须重新验证。
 
@@ -66,3 +66,7 @@ D1 真实库盘点与备份；D2 原始采集完整性/失败恢复；D3 身份�
 WAL、foreign_keys=ON、busy_timeout=5s、synchronous=FULL，单连接池，事务短且不可嵌套。Backup/Restore 使用 SQLite VACUUM INTO 快照，完整性/外键/版本校验后以同文件系统硬链接发布新路径，已存在目的地或不支持硬链接时拒绝；非覆盖恢复，需停旧/新写入者后由操作者切换。备份只针对 V2；旧库只读盘点及备份流程 V0.6 另行实施。未承诺掉电目录持久性、备份清理或跨库一致快照；恢复历史备份后需对账备份后消耗的预算，禁止直接继续联网。
 
 任务每次请求前 Reserve 持久记账；未知请求结果不退费。CommitPage 在同一库内写证据、回执、游标、水位并原子提交；重复 operation_id 同摘要幂等，冲突拒绝。已知水位不允许变空或倒退。租约 generation 防旧执行者写入；过期恢复保留游标和预算，只恢复过期 running。真实来源共享滚动预算、旧项目预算接管、资格验证、跨库对账仍由 M01 实现。文件日志双代有界，审计是数据库证据、不随日志轮换；审计保留策略待实测，不无条件删除。
+
+## V0.7 D1 盘点工具
+
+legacy audit 输出离线库 SHA256、版本、表/列/索引、行数、原始 JSON 语法检查、完整性与外键违例；legacy backup/verify 仅对稳定、无 sidecar 的独立快照作非覆盖字节级副本及核验。未知表标记待审查。禁止把旧 REAL 精度、缺失字段或候选身份当已验证事实。详细映射、金额/时间/修订对账和回退见 [旧库迁移手册](00_legacy_migration.md)。

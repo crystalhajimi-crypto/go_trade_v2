@@ -32,3 +32,4 @@ Thumbs.db
 *.p12
 *.pfx
 .gotrade-snapshot-*/
+/audit-output/
