@@ -1,6 +1,6 @@
 # M01 交易员数据采集
 
-2026-12-14 · V1 正式启动，计划已记录，业务代码尚未实现。依赖：M00 已验收。
+2026-12-14 · V1 A 批离线证据存储及迁移实现中，真实库验收未完成。依赖：M00 已验收。
 
 职责：Binance、911Quant、永久研究资格、排行榜、订单、仓位、资金、分页及调度。
 
@@ -112,3 +112,56 @@ $r.PendingReview | ForEach-Object { $_.Ranks | Select-Object RunID,Rank,Scope,So
 ```
 
 阶段未完成：正式 M01 业务 schema、字段语义及跨快照业务键去重、正式原始证据/修订/批次映射、按来源/时间/币种及金额口径独立核验、孤立关联对账、191候选最终证据复核、唯一待复核身份裁决、真实用户库执行和正式恢复验收。暂存逐字节验证不能替代上述验收。A 批仍未完成，不进入 B 批，不启动任何联网请求。
+
+## 2026-12-14 · A 批集中补齐：离线业务证据库、跨快照去重及历史资格核验
+
+上次 df492c3 的 [Push CI 49296304404](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49296304404) 已 completed/success；Linux/Windows Go 1.25.0 自动检查通过，未执行真实旧库。本次继续同一 PR #14；未收到公共 schema 版本分配，不修改 M00 migration 1 或 M02。新实现为可独立验收的 M01 离线业务证据库（独立 V2 schema 1 文件内本地 version=1 + DDL hash），不是可直接接管采集的运行库；最终公共 migration 注册及运行消费者仍待 00 协调。默认禁止联网，不改变项目版本号。
+
+### 实际表及映射
+
+| 对象 | 约束/用途 |
+|---|---|
+| m01_business_meta / m01_business_import | 本地 schema 版本/DDL校验、显式旧库 lineage、两快照SHA256、独立导入完成标记 |
+| m01_source_identity | (source,source_id)唯一；稳定ID与暂存候选同算法；旧跨源关联不传资格 |
+| m01_raw_evidence | 来源身份、dataset、record_key、原始payload字节、SHA256；相同逻辑键+原始内容防重；原始修订保留 |
+| m01_legacy_revision | lineage+逻辑库+表+旧PK的稳定row_key、全部类型化原始行的revision hash、来源、证据ID、字段及时间核验；available_at保持NULL |
+| m01_import_table / m01_import_row | 原表清单、每快照每行定位及外键；逐行回读对比，保留多个快照的来源证据 |
+| m01_historical_proof / m01_historical_eligibility | 每快照来源身份与复核证据；视图只读取完成导入中已核验历史事实的去重并集，不是运行授权 |
+
+- positions/position_revisions 以来源身份+position_id归于 position；order_observations/order_boundary_additions/order_fingerprints 以来源身份+fingerprint归于 order；radar_records 以来源身份+kind+record_key归于雷达记录。其他表按旧表和稳定PK溯源；canonical_json仅旧衍生证据，不创建伪原始响应。批次/分页/响应/身份关联等全部旧键及字段保留于类型化行；全局响应和无独立交易员身份的记录留在旧行证据层。未知表、无稳定PK及不符合映射的行隔离，不假设跨快照等价。跨快照去重仅适用于同一旧库 lineage；不同旧安装不得复用相同 lineage。每次仍需各自独立完成 archive/verify；旧数据不覆盖。
+- 榜单/详情/仓位/订单/跟单者/雷达指定数值字段，从原始 JSON 精确解析十进制（有限指数展开；不经过float64）；对照旧 TEXT/INTEGER 精确值、REAL 的 IEEE 位近似表示。结果标记 exact_match/mismatch/real_approx_match/real_mismatch/raw_only/legacy_only_unverified/derived_only_unverified/invalid_raw/invalid_legacy/missing；未确认原始值为NULL；原始 REAL 近似匹配不证明历史精度。币种/单位只取明确对应的原始字段，无证据不以USDT或quoteAsset默认补足。按来源/逻辑数据集/字段/单位/核验状态统计逐值对账；不把重复观察及修订加总成账户收益。
+- 时间逐字段解析明确的旧RFC3339时间和毫秒字段，另核验订单原始 orderTime/orderUpdateTime；记录 reported/missing/invalid 和时间覆盖最早/最晚，保留不同时间语义。observed_at 仅取已记录观察或首次发现时刻；不将事件/来源/采集时刻冒充历史 available_at。原始时间字节仍完整保留。
+- 历史资格：Binance 在旧已发布且满足90D/PNL/DESC、完整分页和成功状态基础上，逐批验证1000行唯一来源身份、连续排名、每行 raw leadPortfolioId 与来源键一致、请求JSON有效及UTC时间。911Quant 核验成功 run→response→observation→record、来源键、endpoint/scope、原始记录在实际响应中的直接字节证据和观察时间；没有直接来源ID的嵌套仓位不单独授权。复核结果 historical_verified / pending_review / not_confirmed；保留 M00 原候选原因/计数/引用及历史排名行数。historical_verified 还必须能关联本次导入的原始证据SHA256；完整导入后才纳入历史资格视图。尚未核验真实库，191候选不预设全部通过；唯一未核验Top100仍须使用 archive.PendingReview 的原批次证据专项审查，证据不足不授予、不丢弃。历史事实视图不包含当前活动状态或可执行任务，不能用于绕过 ADR-024。
+- 测试新增：两套同一 lineage 快照、重复导入和旧修订保留、不同lineage拒绝、暂存路径拒绝、原始金额/零/缺失/指数/REAL核验、历史可用时间不伪造、整批单行身份冲突拒绝、错误雷达响应拒绝、字段检查篡改检测、历史资格并集。测试代码已编写，当前工具环境 Go 1.23.2，GitHub/依赖下载网络不可用，不能声称新批本地或CI已通过。正式Go 1.25双平台CI以新提交实际Actions为准。
+
+### A 批本机联合验收
+
+先运行上一节 archive、archive-verify（同一快照已通过可复用原stage）。以下命令以新独立业务库为目的地，lineage为本次人工明确的同一旧库来源标识；以后该旧库的更新快照复用同一个lineage，但使用各自独立stage。不要用同名lineage合并独立安装。源/暂存/业务文件及所有其他写入者必须停止；保留旧库备份，预留暂存、业务证据、WAL和备份所需磁盘空间。不提交本地数据库、原始报告、来源ID或原始请求。
+
+```powershell
+$business = "data/m01-business-20261214.db"
+$lineage = "legacy-go-trade-main"
+go run ./cmd/gotrade legacy evidence-import $main $holdings $stage $business $lineage | Out-File -Encoding utf8 audit-output/m01-business-import.json
+if ($LASTEXITCODE -ne 0) { throw "evidence import failed" }
+go run ./cmd/gotrade legacy evidence-verify $main $holdings $stage $business $lineage | Out-File -Encoding utf8 audit-output/m01-business-verify.json
+if ($LASTEXITCODE -ne 0) { throw "evidence verify failed" }
+$b = Get-Content audit-output/m01-business-verify.json -Raw | ConvertFrom-Json
+$b | Select-Object Complete,TotalIdentities,TotalRawEvidence,TotalRevisions,TotalHistoricalEligible
+$b.ProofCounts
+$b.ProofReasons
+$b.IssueCounts
+$b.Tables | Format-Table
+$b.FieldChecks.PSObject.Properties | Select-Object Name,Value
+$b.TimeChecks.PSObject.Properties | Select-Object Name,Value
+$b.TimeCoverage.PSObject.Properties | Select-Object Name,Value
+# 再运行同样的 evidence-import 和 evidence-verify，核对总数不变。
+# 备份到未存在的文件，恢复到另一新路径；以 evidence-verify 核验恢复库。
+go run ./cmd/gotrade db backup $business data/m01-business-backup-20261214.db
+if ($LASTEXITCODE -ne 0) { throw "backup failed" }
+go run ./cmd/gotrade db restore data/m01-business-backup-20261214.db data/m01-business-restored-20261214.db
+if ($LASTEXITCODE -ne 0) { throw "restore failed" }
+go run ./cmd/gotrade legacy evidence-verify $main $holdings $stage data/m01-business-restored-20261214.db $lineage | Out-File -Encoding utf8 audit-output/m01-business-restored-verify.json
+if ($LASTEXITCODE -ne 0) { throw "restored verify failed" }
+```
+
+剩余门槛：新批CI、真实两库全部表映射与隔离项处置、按字段金额/时间/身份和旧关联逐项核验及解释差异、业务证据库真实重复导入/备份恢复、唯一待复核身份裁决（无法补证需用户确认）、公共运行schema接入协调。暂存与业务证据库都不代表采集已实现；不生成深采授权、不启动请求、不进入V1.3、不关闭Issue #2。
