@@ -78,4 +78,4 @@ go run ./cmd/gotrade legacy backup data/legacy-main.db data/legacy-main-backup.d
 go run ./cmd/gotrade legacy verify data/legacy-main.db data/legacy-main-backup.db
 ```
 
-上面为示例路径，需替换为实际快照。map 是本地候选映射，不是深采授权；旧库实际 D1 验收、用户本机、迁移对账仍待完成。
+上面为示例路径，需替换为实际快照。map 是本地候选映射，不是深采授权；旧库 D1 离线盘点及恢复演练已通过用户本机验证；真实业务导入及逐项迁移对账仍归 M01。M00 合并及最终 CI 以 Issue #1 为准。

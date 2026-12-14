@@ -35,7 +35,7 @@
    go run ./cmd/gotrade legacy verify "$p.holdings.db" data/legacy-holdings-backup.db
    ```
    每条命令检查 $LASTEXITCODE；缺少 holdings 文件时记录缺失，不用零替代，不执行该文件命令。审计输出表、列、索引、精确行数、JSON 无效条数、完整性、外键违例及 SHA256；不输出原始 payload。map 输出来源ID，含私人数据，不提交 Git。Audit 允许报告外键违例，Backup/verify/map 拒绝违例。审计以离线稳定文件为前提；immutable 不锁文件，前后校验不是并发安全替代。
-4. 保存两份独立备份，并在独立路径以 legacy backup 再复制作恢复演练，legacy verify 校验字节级一致性；原文件永远保留。V2 的 db backup/restore 另按 README 演练。当前未读取本机实际文件。
+4. 保存两份独立备份，并在独立路径以 legacy backup 再复制作恢复演练，legacy verify 校验字节级一致性；原文件永远保留。V2 的 db backup/restore 另按 README 演练。2026-12-14 用户已完成两库实际审计及恢复演练，见下方验收记录。
 
 ## 3. 来源 ID 与历史研究资格
 
@@ -60,11 +60,11 @@
 |---|---|
 | V0.1–V0.3 Linux/Windows Go 1.25 CI | 4f9b503 push/pr 成功 |
 | V0.4–V0.5 Linux/Windows Go 1.25 CI | 7cc7b3a push/pr 成功 |
-| V0.6–V0.7 固定样本、备份恢复、模块边界测试 | 新提交 CI 待核实 |
-| 本机 go test/vet/build/CLI | 待用户实测 |
-| 真实主库/holdings 盘点、备份及恢复 SHA256 对账 | 未执行 |
-| 旧历史资格与来源 ID 样本复核、异常清单 | 未执行 |
+| V0.6–V0.7 固定样本、备份恢复、模块边界测试 | 88fae11、ae75ce6 双平台 CI 成功 |
+| 本机 go test/vet/build/CLI | Windows Go 1.27.3：六包及 legacy 专项测试通过；vet/build 未见报错，CLI 0.7.0-dev |
+| 真实主库/holdings 盘点、备份及恢复 SHA256 对账 | 两库审计、独立备份、恢复及 verify 均通过 |
+| 旧历史资格与来源 ID 样本复核、异常清单 | 1963身份候选盘点完成；1历史Top100待复核及最终业务证据核验交接 M01，不授权 |
 | 真实旧库迁移执行/业务对账 | M01，未开始 |
-| Issue #1 关闭 | 待 D1 与本机验收、PR 合并及实际证据；不提前关闭 |
+| Issue #1 关闭 | D1 和本机基础验收完成；待 PR 合并及 main CI 核验，见 Issue #1 |
 
 本机报告只分享不含来源 ID、真实原始数据、密钥、账户的统计摘要。公共架构及模块边界只按正式代码及真实验收更新。
