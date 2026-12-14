@@ -80,3 +80,35 @@ Binance 旧基础 /bapi/futures/v1/friendly/future/copy-trade；911Quant 旧基�
 - 最终报告逐项记录自动测试/真实数据/未决/失败及恢复；D2 与 M01 范围内 D3 完成、旧库迁移和唯一待核验项按约定处置、真实预算接管及新库恢复核验后，更新模块文档并由总控同步公共进度，再关闭 Issue #2。M03 后续标准化及研究验收独立。
 
 本轮仅启动计划：V1 尚无代码，未访问真实本机库或运行采集，未授予任何资格，未做测试。下一集中交付 A（V1.1–V1.2）。后续实现不能把以上设计视为已验收。
+
+## 2026-12-14 · A 批阶段交付：离线暂存及专项证据复核工具
+
+当前先实现独立 M01 暂存库，而非正式业务表：在新建 V2 schema 1 文件中使用独立 m01_archive_* 命名空间与本地 version=1、DDL SHA256，复用 M00 storage.Write、Check 和 legacy.inspect，不占用公共 migration 2，避免与 M02 并行冲突。公共 schema 版本分配和最终业务表仍待总控协调。禁止把暂存库直接用作运行采集数据库。未更改 M00 schema、其他模块及版本号。
+
+- legacy archive 接受已审计的 schema17 主库和 schema0 holdings，绑定两份离线快照 SHA256，拒绝 sidecar/外键违例/不同快照/旧库目的地。目标必须为新路径或同一对快照的已标记暂存库；失败初始化保留现场，不能覆盖或清库。所有旧写者和暂存库其他写者必须停止。
+- 按 M00 分类，原始证据与来源溯源逐行保存，未知表以 quarantine 保存；派生与系统控制只保留旧库及表级清单，不执行旧任务。holdings 已知研究缓存为派生数据，不当作原始交易。每行保存全部列及实际 SQLite 类型（整数文本、REAL IEEE 位、TEXT/BLOB base64、NULL），保留原始JSON字节和旧主键字段，不伪造十进制精度。无主键以同一不可变快照确定性行序定位，不当作跨快照业务ID。
+- 128行/8MiB 编码页事务；超限单行显式拒绝；每页写后逐行比对 payload/digest，冲突拒绝覆盖；再次运行同一快照从头扫描、跳过并核验已保存证据，按页事务继续，不是直接从持久游标 seek。两库逐表计数、候选逐项核验及完整性通过后才标记 complete；独立 archive-verify 重新读取来源并逐行核验。complete 仅代表暂存阶段，不是最终迁移验收。
+- 保存来源身份稳定哈希与 M00 候选原样、证据引用；未确认且有历史Top100行的身份输出 pending_review、相关 run/rank、口径、成功/发布状态、时间、原始JSON合法及 leadPortfolioId 匹配标记、请求证据。不存在真实库时不预设该身份结论；所有候选均非运行授权。真实资料及报告仅本机保存。
+- 固定样本测试覆盖双库、NULL/REAL/TEXT/BLOB、重复无主键行、派生及未知分类、候选、未确认历史证据、重复运行、未完成恢复、冲突及篡改、快照绑定、sidecar/原库拒绝。尚未执行 Go 1.25/SQLite 测试；当前环境 Go 1.23.2 且无法访问 GitHub/依赖网络，正式 CI 待核验。
+
+### 本机阶段验收（代码 CI 通过后执行）
+
+以已完成 D1 的两个实际离线快照为输入，替换示例路径。新路径至少预留足够空间容纳暂存库及 WAL；旧库/恢复副本均保留。运行过程中禁止其他程序写源或目标。报告包含真实身份及请求信息，禁止提交 Git 或完整发到聊天。
+
+```powershell
+$main = "data/legacy-snapshot-20261214/go_trade.db"
+$holdings = "$main.holdings.db"
+$stage = "data/m01-stage-20261214.db"
+New-Item -ItemType Directory -Force audit-output | Out-Null
+go run ./cmd/gotrade legacy archive $main $holdings $stage | Out-File -Encoding utf8 audit-output/m01-stage-import.json
+if ($LASTEXITCODE -ne 0) { throw "archive failed" }
+go run ./cmd/gotrade legacy archive-verify $main $holdings $stage | Out-File -Encoding utf8 audit-output/m01-stage-verify.json
+if ($LASTEXITCODE -ne 0) { throw "archive verify failed" }
+$r = Get-Content audit-output/m01-stage-verify.json -Raw | ConvertFrom-Json
+$r.Complete
+$r.CandidateCount
+$r.Tables | Select-Object Library,Disposition,Archived,@{n="Table";e={$_.Table.Name}},@{n="SourceRows";e={$_.Table.Rows}} | Format-Table
+$r.PendingReview | ForEach-Object { $_.Ranks | Select-Object RunID,Rank,Scope,SortType,SortOrder,RunStatus,StopReason,Published,RawJSONValid,RawIDMatches }
+```
+
+阶段未完成：正式 M01 业务 schema、字段语义及跨快照业务键去重、正式原始证据/修订/批次映射、按来源/时间/币种及金额口径独立核验、孤立关联对账、191候选最终证据复核、唯一待复核身份裁决、真实用户库执行和正式恢复验收。暂存逐字节验证不能替代上述验收。A 批仍未完成，不进入 B 批，不启动任何联网请求。
