@@ -60,3 +60,7 @@ Signal 核心：ID、source/type、instrument、direction（可中性/未知）�
 ## V0.7 离线迁移前置契约
 
 legacy.Audit(ctx,path) -> Report：仅静止独立 SQLite 文件，拒绝 sidecar，前后 SHA256 一致性；完整性失败返回错误，外键违例计数显式。legacy.Backup(ctx,source,destination) -> Report：完整性/外键/字节校验，独占新路径发布，不覆盖。legacy.MappingPlan(ctx,path) -> Mapping：主库候选来源键、旧ID、证据数、可空 EvidenceRef、历史排名行数与源 SHA256；不提供授权或实际导入。CLI legacy verify 对两份离线副本做 SHA256/大小/完整性/外键核验。M01 按手册实现业务证据导入与共享准入。
+
+## 待确认：历史资格与活动状态分离（ADR-024）
+
+后续 EligibilityPolicy 需独立输出历史资格（证据、来源、首次确认时间）和当前活动采集授权（核心/观察/退榜观察/归档/未知、允许能力、下一到期时间、原因、规则版本）。每次远程请求前核验活动授权及共享预算；归档后页边界停止，不重置游标或预算。历史排名生命周期以完整可比发布驱动，持久化进出/恢复事件、观察批次与时间；重返榜单不能复用过期租约。回归后按接口能力补缺并显式记录无法恢复区间。参数与实现仍待确认，非已实现契约。
