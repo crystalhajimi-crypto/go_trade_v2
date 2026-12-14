@@ -4,7 +4,7 @@
 
 | 模块 | 状态 | 下一步 |
 |---|---|---|
-| M00 公共架构与基础设施 | 实现中 | V0.1–V0.3 基础代码，待正式CI及本地验证；后续 V0.4–V0.5 |
+| M00 公共架构与基础设施 | 实现中 | V0.1–V0.3 CI 通过；V0.4–V0.5 第二批实现，待新 CI 与本机验收 |
 | M01 交易员数据采集 | 未开发 | 进入相应阶段后细化验收 |
 | M02 市场行情与数据引擎 | 未开发 | 进入相应阶段后细化验收 |
 | M03 数据治理与加工 | 未开发 | 进入相应阶段后细化验收 |
@@ -15,7 +15,7 @@
 | M08 后端服务与部署 | 未开发 | 进入相应阶段后细化验收 |
 | M09 客户端与交易辅助 | 未开发 | 进入相应阶段后细化验收 |
 
-旧仓库数据尚未迁移，未读取本机最新数据库；未进行真实接口测试或正式 Go 1.25 本地/CI验收。实际提交与Issue以仓库记录为准。
+旧仓库数据尚未迁移，未读取本机最新数据库；未进行真实接口测试或用户本机验收；自动检查见下方实际记录。实际提交与Issue以仓库记录为准。
 
 每批交付记录：日期、Issue/PR、commit SHA、改动文件及增删行、范围、解决的问题、测试命令及真实结果、未通过项、迁移/回退及下一步。不编造通过状态。
 
@@ -32,3 +32,12 @@
 - 原提交 9a00576 的 [Push CI #1](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49043447253) 与 [PR CI #2](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49043496823)：Ubuntu Go 1.25.0 测试、vet、build、CLI、race 均通过；Windows Go 1.25.0 在组合格式/文件安全检查退出，未运行后续测试。原日志未打印具体失败文件，CRLF 转换是优先排查原因，不能作为已证实根因。
 - 新增 .gitattributes 强制源码及配置 LF；拆开格式、空白及已跟踪忽略文件检查，打印失败文件和 Go 文件换行状态，不跳过任何检查。业务代码不变。
 - 修复提交的 Linux/Windows push 与 PR CI 结果以实际 Actions 记录为准；双平台通过前不合并、不进入 V0.4–V0.5。用户本机及真实数据验证仍未执行。
+
+- V0.3 修复提交 4f9b503 的 [push #3](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49043713929)、[PR #4](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49043720004) 均 success，Linux/Windows Go 1.25.0 test/vet/build/CLI/格式/安全通过；Linux race 通过。PR #11 尚未合并，本机未验证。
+
+## 2026-12-13 · V0.4–V0.5 第二批（Issue #1）
+
+- 以已通过 CI 的 4f9b503 为基线，独立分支 feature/m00-storage-tasks-v0.5，PR 以第一批分支为基底，待 #11 合并后调整目标为 main；未擅自合并前批。
+- 实现纯 Go SQLite 固定依赖、事务/版本/迁移、非覆盖备份恢复、持久任务/预算/租约/回执、恢复、审计/轮换日志、显式 db CLI；新增测试覆盖旧库拒绝、迁移失败回滚、备份恢复、重复页、跨连接竞争、取消、子进程异常退出、日志轮换与 CLI。
+- 本次执行环境 Go 1.23.2 且无法联网下载依赖，未执行实际 Go 1.25/SQLite 集成测试；依赖校验和取自上游 v1.39.1 go.sum 与 Apache Arrow ADBC PR 3669 记录，正式由 go mod download/verify 和双平台 CI 核验。CI 结果以新提交的 Actions 为准；禁止虚构通过。用户本机真实数据库、旧库迁移、长时间运行尚未验证。
+- 业务数据表、采集 worker、全局来源预算/准入和实际远程请求未实现；V0.6–V0.7 真实旧库盘点与验收尚未启动。文件及行数以 PR/commit 比较为准。

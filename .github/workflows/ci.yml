@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: false
+          cache: true
       - name: Go version and format
         run: |
           go version
@@ -44,13 +44,18 @@ jobs:
             printf 'Tracked ignored files:\n%s\n' "$ignored"
             exit 1
           fi
+      - name: Verify pinned dependencies
+        run: |
+          go mod download
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
       - name: Test, vet and build
         run: |
-          go test -cover ./...
-          go vet ./...
-          go build ./...
+          go test -mod=readonly -cover ./...
+          go vet -mod=readonly ./...
+          go build -mod=readonly ./...
           go run ./cmd/gotrade -version
           go run ./cmd/gotrade -config configs/default.example.json -check-config
       - name: Race detector
         if: runner.os == 'Linux'
-        run: go test -race ./...
+        run: go test -mod=readonly -race ./...

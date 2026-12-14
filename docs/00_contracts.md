@@ -38,3 +38,21 @@ Signal 核心：ID、source/type、instrument、direction（可中性/未知）�
 | config.Load / Config.Validate | 默认值→严格非敏感JSON→显式环境变量；不允许文件或最终配置启用真实交易/连续行情落盘 |
 
 其余 RankingProvider、MarketReader、HistoricalReader、EligibilityPolicy、EvidenceRepository 等仍是语义目标。M01/M02 按实际消费者提交窄接口实现及测试，M00 协调公共语义变更；不预建空接口。此批不提供真实 API、SQLite、任务执行、风控或资源分配器。
+
+## V0.5 实际公共存储与任务契约
+
+| Go API | 契约 |
+|---|---|
+| storage.Create(ctx,path) / Open(ctx,path) | Create 仅新路径；Open 仅 V2 标识、兼容 schema；失败不覆盖旧库 |
+| DB.Write(ctx,func(*sql.Tx)error) | 同库 IMMEDIATE 事务、回调失败/取消/panic 回滚；不得嵌套、联网、私自提交或回滚；提交异常先核对回执 |
+| DB.Query(ctx,func(*sql.Conn)error) | 短查询，回调约束只读、释放 rows；非 SQL 沙箱 |
+| DB.Check / Backup / storage.Restore | 完整性校验；一致快照；恢复到新文件，不覆盖；操作者停写、对账后切换 |
+| scheduler.New(db,clock) / Create / Get | job_id 稳定，scope/budget 不同的重复 Create 拒绝；生产租约使用真实 UTC 时钟，ManualClock 仅测试 |
+| Acquire / Renew / Release / Resume | pending 到 running；generation 递增；租约期限和 owner 核验；页边界暂停；终态不自动恢复 |
+| Reserve | 每次外部请求前消耗任务级预算，不自动退款、不重置，非交易所全局额度 |
+| CommitPage | operation_id+内容/进度摘要回执；expected_cursor 比较；证据+游标+水位同事务；回调不得有外部副作用；跨库需要另行对账 |
+| RecoverExpired(ctx,limit) | 批次1–1000，只重置过期 running 为 pending；保留水位与预算；恢复后重新获取 lease |
+| AppendAudit / AuditAfter | 状态事务内结构化审计，按ID有界分页；不写原始凭据/远程错误 |
+| telemetry.Open / Logger / Close | 单进程单路径、当前+前一代各自 maxBytes；超限记录拒绝；slog best-effort 非持久审计 |
+
+此批不提供完整 EvidenceRepository 或自动任务 worker；消费者须实现真实证据存储及请求前准入、共享来源限流、续租与优雅停止。系统时钟需正确同步，不用回测时钟调度生产任务。备用库恢复后禁止旧新实例同时执行。
