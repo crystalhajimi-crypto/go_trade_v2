@@ -2,7 +2,7 @@
 
 基于 Go 的数据优先、多数据源量化交易研究平台。研究真实交易员的成功与失败，结合市场环境形成可验证的交易优势，以历史回测和实时模拟检验策略，而非单纯跟单。
 
-**当前阶段：V0 设计初始化。业务功能尚未实现；默认禁止真实资金订单。**
+**当前阶段：V0.1–V0.3 工程及领域基础实现，正式验收待完成。业务功能尚未实现；禁止真实资金订单。**
 
 ## 项目原则
 
@@ -43,8 +43,9 @@ go test ./...
 go vet ./...
 go build ./...
 go run ./cmd/gotrade -version
+go run ./cmd/gotrade -config configs/default.example.json -check-config
 ```
 
-当前入口仅输出版本或帮助，不采集、不写数据库、不运行策略。Go 1.25 为初始建议最低版本，需按本地及CI验证；不强制升级既有更高版本。真实数据、凭据、本地配置和临时历史文件禁止提交。
+当前入口支持版本、帮助、严格配置检查，不采集、不写数据库、不运行策略。配置默认值为 research、市场缓存512MiB、历史临时文件2048MiB（尚未实际强制限额）。配置优先级：默认值 → 非敏感JSON文件 → GOTRADE_MODE、GOTRADE_MARKET_CACHE_MIB、GOTRADE_HISTORY_TEMP_MIB、GOTRADE_REAL_TRADING_ENABLED、GOTRADE_PERSIST_MARKET_SNAPSHOTS 环境变量。真实交易及连续市场快照配置必须为 false。CLI 退出码 0 成功、1 配置错误、2 参数错误。Go 1.25 为初始建议最低版本，需按本地及CI验证；不强制升级既有更高版本。真实数据、凭据、本地配置和临时历史文件禁止提交。
 
 旧项目：[go_trade](https://github.com/crystalhajimi-crypto/go_trade)。不得覆盖、删除或直接在旧库上执行新迁移。

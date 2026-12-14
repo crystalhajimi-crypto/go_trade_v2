@@ -1,0 +1,56 @@
+name: Go CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Go version and format
+        run: |
+          go version
+          git ls-files --eol -- '*.go'
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            printf 'Unformatted Go files:\n%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Git whitespace check
+        run: |
+          git diff --check
+          git show --check --format= HEAD
+      - name: Tracked file safety
+        run: |
+          ignored="$(git ls-files -ci --exclude-standard)"
+          if [ -n "$ignored" ]; then
+            printf 'Tracked ignored files:\n%s\n' "$ignored"
+            exit 1
+          fi
+      - name: Test, vet and build
+        run: |
+          go test -cover ./...
+          go vet ./...
+          go build ./...
+          go run ./cmd/gotrade -version
+          go run ./cmd/gotrade -config configs/default.example.json -check-config
+      - name: Race detector
+        if: runner.os == 'Linux'
+        run: go test -race ./...

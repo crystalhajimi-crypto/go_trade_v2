@@ -1,0 +1,7 @@
+{
+  "mode": "research",
+  "market_cache_mib": 512,
+  "history_temp_mib": 2048,
+  "persist_market_snapshots": false,
+  "real_trading_enabled": false
+}
