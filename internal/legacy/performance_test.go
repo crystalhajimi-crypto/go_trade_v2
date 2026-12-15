@@ -102,7 +102,7 @@ func TestProgressKeepsReportSeparate(t *testing.T) {
 	progress(ctx, "test stage", 0, 10)
 	progress(ctx, "test stage", 10, 10)
 	stop()
-	if !strings.Contains(out.String(), "test stage 10/10 (100.0%)") || !strings.Contains(out.String(), "rows/s") {
+	if !strings.Contains(out.String(), "test stage 10/10 (100.0%)") || !strings.Contains(out.String(), "elapsed") {
 		t.Fatal(out.String())
 	}
 }

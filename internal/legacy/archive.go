@@ -95,10 +95,10 @@ func archiveDisposition(class string) string {
 // bound to their exact hashes: a different snapshot must use a different archive
 // until cross-snapshot evidence identities have been reviewed.
 func ArchivePair(ctx context.Context, mainPath, holdingsPath, destination string, verifyOnly bool) (ArchiveReport, error) {
-	return archivePair(ctx, mainPath, holdingsPath, destination, verifyOnly, nil)
+	return archivePair(ctx, mainPath, holdingsPath, destination, verifyOnly, nil, false)
 }
 
-func archivePair(ctx context.Context, mainPath, holdingsPath, destination string, verifyOnly bool, mapped *Mapping) (ArchiveReport, error) {
+func archivePair(ctx context.Context, mainPath, holdingsPath, destination string, verifyOnly bool, mapped *Mapping, manifestOnly bool) (ArchiveReport, error) {
 	var out ArchiveReport
 	progress(ctx, "archive: audit main snapshot", 0, 0)
 	main, err := Audit(ctx, mainPath)
@@ -147,7 +147,7 @@ func archivePair(ctx context.Context, mainPath, holdingsPath, destination string
 				return fmt.Errorf("snapshot changed after preflight")
 			}
 			for _, table := range input.report.Tables {
-				result, err := archiveTable(ctx, src, db, input.name, table, verifyOnly)
+				result, err := archiveTable(ctx, src, db, input.name, table, verifyOnly, manifestOnly)
 				if err != nil {
 					return fmt.Errorf("%s/%s: %w", input.name, table.Name, err)
 				}
@@ -189,7 +189,11 @@ func archivePair(ctx context.Context, mainPath, holdingsPath, destination string
 			return out, err
 		}
 	}
-	progress(ctx, "archive: complete", 0, 0)
+	if manifestOnly {
+		progress(ctx, "archive: manifest preflight complete; row comparison follows", 0, 0)
+	} else {
+		progress(ctx, "archive: complete", 0, 0)
+	}
 	out.Complete = true
 	return out, nil
 }
@@ -254,7 +258,7 @@ type archiveQuery interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func archiveTable(ctx context.Context, src *sql.DB, dst *storage.DB, library string, table Table, verifyOnly bool) (ArchiveTable, error) {
+func archiveTable(ctx context.Context, src *sql.DB, dst *storage.DB, library string, table Table, verifyOnly, manifestOnly bool) (ArchiveTable, error) {
 	out := ArchiveTable{Library: library, Table: table, Disposition: archiveDisposition(table.Class)}
 	stage := "archive: " + library + "/" + table.Name
 	progress(ctx, stage, 0, table.Rows)
@@ -285,7 +289,9 @@ func archiveTable(ctx context.Context, src *sql.DB, dst *storage.DB, library str
 	if err != nil {
 		return out, err
 	}
-	if out.Disposition != "retain_old_only" {
+	if out.Disposition != "retain_old_only" && manifestOnly {
+		out.Archived = table.Rows // count only; caller compares every payload in its combined pass
+	} else if out.Disposition != "retain_old_only" {
 		err = scanArchiveRows(ctx, src, table, func(page []archiveRow) error {
 			err := archivePage(ctx, dst, library, table.Name, page, verifyOnly)
 			if err == nil {
@@ -312,7 +318,11 @@ func archiveTable(ctx context.Context, src *sql.DB, dst *storage.DB, library str
 		return nil
 	})
 	if err == nil {
-		progress(ctx, stage+" checked", out.Archived, table.Rows)
+		if manifestOnly {
+			progress(ctx, stage+" manifest checked", 0, 0)
+		} else {
+			progress(ctx, stage+" checked", out.Archived, table.Rows)
+		}
 	}
 	return out, err
 }

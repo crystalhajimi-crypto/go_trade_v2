@@ -27,7 +27,11 @@ UPDATE collection_runs SET time_range='global' WHERE kind='radar';
 UPDATE radar_records SET kind='trader',record_key='profile',raw_json=json_object('id',source_id);
 UPDATE radar_responses SET endpoint='traders',collected_at='2026-01-02T00:00:00Z';
 UPDATE radar_responses SET raw_json='{"traders":[{"id":"radar1"}]}' WHERE id=1;
-UPDATE radar_responses SET raw_json='{"traders":[{"id":"radar2"}]}' WHERE id=2;`)
+UPDATE radar_responses SET raw_json='{"traders":[{"id":"radar2"}]}' WHERE id=2;
+ALTER TABLE radar_observations RENAME TO old_observations;
+CREATE TABLE radar_observations(response_id INTEGER NOT NULL REFERENCES radar_responses(id),row_number INTEGER NOT NULL,record_id INTEGER NOT NULL REFERENCES radar_records(id),PRIMARY KEY(response_id,row_number));
+INSERT INTO radar_observations SELECT response_id,0,record_id FROM old_observations;
+DROP TABLE old_observations;`)
 	if err != nil {
 		db.Close()
 		t.Fatal(err)

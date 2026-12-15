@@ -52,3 +52,31 @@ func runBusiness(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	}
 	return 0
 }
+
+func runEvidenceReview(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if args[0] == "evidence-compact" && len(args) != 4 || args[0] == "pending-review" && len(args) != 3 {
+		fmt.Fprintln(stderr, "legacy evidence-compact <existing-v1-db> <compact-v2-db> <lineage>; legacy pending-review <main-db> <staging-db>")
+		return 2
+	}
+	ctx, stop := legacy.WithProgress(ctx, stderr)
+	defer stop()
+	var result any
+	var err error
+	if args[0] == "evidence-compact" {
+		result, err = legacy.CompactBusiness(ctx, args[1], args[2], args[3])
+	} else {
+		result, err = legacy.ReviewPending(ctx, args[1], args[2])
+	}
+	stop()
+	if err != nil {
+		fmt.Fprintf(stderr, "offline evidence operation failed: %v\n", err)
+		return 1
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(result); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}

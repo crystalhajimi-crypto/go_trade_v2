@@ -31,14 +31,23 @@ func prepareBusinessReadback(row archiveRow, m businessRow) (businessReadback, e
 
 func writeBusinessRow(ctx context.Context, tx *sql.Tx, importID, library, table string, v businessReadback) error {
 	m := v.mapped
+	payload, fields, times, raw := v.row.Payload, v.fields, v.times, m.Raw
+	if businessFormat(ctx) >= 2 {
+		var err error
+		payload, err = packRevision(payload, raw, v.evidenceID != "")
+		if err != nil {
+			return err
+		}
+		fields, times, raw = packBlob(fields), packBlob(times), packBlob(raw)
+	}
 	if v.evidenceID != "" {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO m01_raw_evidence VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING", v.evidenceID, m.Source, m.SourceID, m.Dataset, m.RecordKey, v.rawHash, m.Raw); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO m01_raw_evidence VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING", v.evidenceID, m.Source, m.SourceID, m.Dataset, m.RecordKey, v.rawHash, raw); err != nil {
 			return err
 		}
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO m01_legacy_revision
 (row_key,revision,library,table_name,source,source_id,dataset,record_key,observed_at,available_at,raw_kind,evidence_id,payload,field_checks,time_checks,issue)
-VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?) ON CONFLICT(row_key,revision) DO NOTHING`, m.Key, m.Revision, library, table, nullable(m.Source), nullable(m.SourceID), m.Dataset, m.RecordKey, m.ObservedAt, m.RawKind, nullable(v.evidenceID), v.row.Payload, v.fields, v.times, m.Issue)
+VALUES(?,?,?,?,?,?,?,?,?,NULL,?,?,?,?,?,?) ON CONFLICT(row_key,revision) DO NOTHING`, m.Key, m.Revision, library, table, nullable(m.Source), nullable(m.SourceID), m.Dataset, m.RecordKey, m.ObservedAt, m.RawKind, nullable(v.evidenceID), payload, fields, times, m.Issue)
 	if err != nil {
 		return err
 	}
@@ -84,6 +93,24 @@ func verifyBusinessPage(ctx context.Context, q archiveQuery, importID, library, 
 		}
 		v := page[n]
 		m := v.mapped
+		if businessFormat(ctx) >= 2 {
+			raw, err = unpackBlob(raw)
+			if err != nil {
+				return err
+			}
+			payload, err = unpackRevision(payload, raw)
+			if err != nil {
+				return err
+			}
+			fields, err = unpackBlob(fields)
+			if err != nil {
+				return err
+			}
+			times, err = unpackBlob(times)
+			if err != nil {
+				return err
+			}
+		}
 		if ordinal != v.row.Ordinal || key != m.Key || revision != m.Revision {
 			return fmt.Errorf("import locator conflict at ordinal %d", ordinal)
 		}

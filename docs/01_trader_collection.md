@@ -201,3 +201,46 @@ $b.IssueCounts
 ```
 
 独立 evidence-verify、资格待复核、差异处置、重复导入和恢复仍需继续验收，当前真实业务库未验收通过。
+
+## 2026-12-15 · A 批真实库差异整改、紧凑证据库与最终验收工具
+
+真实恢复证据（4905f44，Issue #2 记录）：00:01:33–00:39:05 共37m32s，191条资格关联同秒完成；Complete=true，来源1963，原始证据476640，行/修订1530237，历史资格191（Binance 177、911Quant 14），未确认1771、待复核1。旧主/holdings保持不变。唯一已见隔离原因 missing_original_payload=448332，全部为 radar_observations。旧仓库1205fb3的006_radar.sql证实该表只有response_id,row_number,record_id及两端外键，本来不含raw_json；此为 V2 分类错误，不是旧证据缺失。
+
+本批在同一PR #14集中修复，保持公共schema 1及M00迁移不变，新增 M01 私有业务格式2（原DDL字符串不变，元数据版本区分编码及映射）。
+
+- 原格式1可继续按历史语义打开、核验，不悄悄修改旧证据或旧隔离键；新建业务库使用格式2。新增 evidence-compact <existing-v1-db> <compact-v2-db> <lineage>，针对真实已完成、单一快照的格式1业务库，读取原receipt/manifest/身份/资格/原始记录，逐页重新计算旧映射、完整核验旧记录与证据，并生成格式2新路径。两库不能相同，源为无sidecar的只读不可变文件，前后SHA一致。支持同一转换目标中断后按连续receipt前缀核验续跑；其他import或格式拒绝，非单一快照拒绝。新库目标事务先写后验；核验失败不置complete。保留旧库回退，不覆盖或自动删除；不是再次从旧项目全量导入，但必须读取现有业务记录并重编码。转换完成只代表既有业务库转换通过，另行 evidence-verify 与真正旧源/暂存逐字节对账。
+- 识别主库 radar_observations 的精确复合PK(response_id,row_number)、正数response/record ID及非负row_number；关系证据标记relation，无伪造JSON，不生成额外原始证据。恢复基于旧PK的稳定键并保留原typed row revision digest。两端ID、关系行、原始载荷有效性、缺失/坏父项及引用覆盖核验；关系异常阻断完成。报告 CorrectedRadarLinks、RadarLinks、原/新记录和证据总数；不能仅凭448332计数解除隔离。旧库与新库均完整保留，但新库中每条receipt/修订不重复计数。关联检查为引用存在与父载荷有效性；不宣称每条历史事件已证明原响应逐字成员资格，独立历史资格证据仍按原严格规则。
+- 格式2采用有界DEFLATE无损编码，仅缩小时使用；原始证据SHA与typed row revision仍针对原始字节。对带evidence_id且含相同原始证据字节的typed row，可移除其中一个精确base64 token，保存偏移及剩余载荷，从原始证据恢复原字节后逐行比对；不改其它字段、NULL、REAL位、原始JSON。字段/时间检查也在缩小时压缩。保留旧文件供回滚，实际磁盘收益以 PreviousBytes/CompactBytes 实测，不声称压缩率；转换期间需预留新库及WAL空间，验收前不得清理原库/暂存。未实现跨不同逻辑证据ID的全局blob共享。
+- 独立核验先完成旧两库审计、暂存manifest/候选/外键/完整性核验，再一次源行扫描同时对照暂存页与业务页，避免重复扫描源行；业务库完整性及FK检查仍完整执行。雷达历史证明查询每个响应只向Go传输一次raw payload，顺序及证据判定不变。进度不再为checked阶段重置起始时钟；小于1秒显示rate n/a。实际性能待复验。
+- 新增 Reconciliation：互斥源行处置、未解释差异行数、全部指定数字字段状态/币种单位状态、UTC时间覆盖及同语义原始/旧时间比较、最多各200条金额/时间差异样本（旧REAL样本为IEEE位文本）。对详情、仓位、跟单者、雷达增加已知旧时间字段比较；未知时区或单位不推定。FieldChecks/TimeChecks/TimeCoverage 仍为全量分组统计，不把重复快照累计为资金收益。SourceAndStageChecked与TargetIntegrityChecked区分转换及独立验收。
+- 新增 pending-review <main-db> <staging-db>，使用暂存候选定位专项身份、比对原始快照SHA及旧复核内容，再查询相关run/口径/分页/报告规模/实际行数/唯一排名/原始ID匹配/原始摘要。输出仅本机；保留 pending_review_no_authorization，人工评估是否能补足证据，不自动授予、不丢弃。旧版唯一未核验身份的最终结论仍未知。
+- 新增合成测试：格式1错误隔离转换、源文件SHA不变、格式2独立源/暂存核验、重复转换记录数不变、孤儿关系拒绝、原始证据字节压缩及引用回读、专项证据查询、进度统计；旧跨快照及篡改回归保留。新提交CI与真实转换、独立核验、备份恢复待实际执行，不预设通过。真实数据报告不得提交Git。
+
+### 本机验收（最新 CI 通过后）
+
+必须停旧及新库写入者。现有完成的格式1库无需重跑archive或evidence-import。若SQLite sidecar仍存在，先正常关闭所有连接并使用受支持的数据库管理流程，严禁手删。新目标路径供非覆盖转换及安全回退；保留原5.29GB库。以下输出报告仅本机。
+
+```powershell
+$main = "data/legacy-snapshot-20261214/go_trade.db"
+$holdings = "$main.holdings.db"
+$stage = "data/m01-stage-20261214.db"
+$old = "data/m01-business-20261214.db"
+$compact = "data/m01-business-compact-20261215.db"
+$lineage = "legacy-go-trade-main"
+go run ./cmd/gotrade legacy evidence-compact $old $compact $lineage | Out-File -Encoding utf8 audit-output/m01-compact.json
+if ($LASTEXITCODE -ne 0) { throw "compact failed" }
+go run ./cmd/gotrade legacy pending-review $main $stage | Out-File -Encoding utf8 audit-output/m01-pending-review.json
+if ($LASTEXITCODE -ne 0) { throw "pending review failed" }
+go run ./cmd/gotrade legacy evidence-verify $main $holdings $stage $compact $lineage | Out-File -Encoding utf8 audit-output/m01-compact-verify.json
+if ($LASTEXITCODE -ne 0) { throw "independent verify failed" }
+$c = Get-Content audit-output/m01-compact.json -Raw | ConvertFrom-Json
+$c | Select-Object Complete,FormatVersion,PreviousBytes,CompactBytes,CorrectedRadarLinks,TotalIdentities,TotalRawEvidence,TotalRevisions,TotalHistoricalEligible
+$c.RadarLinks
+$c.IssueCounts
+$v = Get-Content audit-output/m01-compact-verify.json -Raw | ConvertFrom-Json
+$v | Select-Object Complete,SourceAndStageChecked,TargetIntegrityChecked
+$v.Reconciliation | Select-Object SourceRows,Mapped,Quarantined,RetainedOldOnly,Unaccounted,AmountStates,TimeStates,TimeComparisons,UnitComparisons,UnknownUnits
+$v.ProofCounts
+```
+
+实际同一快照预期对账1963/476640/1530237/191不变，448332关系行全部核验、错误隔离0（若存在真实差异必须保留并解释，不能硬编码）。专项报告先保留pending，需用户确认处置；独立对账及备份恢复须实际通过；公共运行schema接入仍由00协调，未进入B批。

@@ -101,6 +101,14 @@ type BusinessReport struct {
 	TotalIdentities         int64
 	TotalHistoricalEligible int64
 	Complete                bool
+	FormatVersion           int
+	VerificationMode        string
+	SourceAndStageChecked   bool
+	TargetIntegrityChecked  bool
+	RadarLinks              RadarLinkReport
+	Reconciliation          ReconcileSummary
+	PendingReview           []CandidateReview
+	radar                   *radarTracker
 }
 
 func separatePaths(paths ...string) error {
@@ -137,7 +145,7 @@ func BusinessPair(ctx context.Context, mainPath, holdingsPath, stagePath, destin
 		return out, err
 	}
 	var mapping Mapping
-	report, err := archivePair(ctx, mainPath, holdingsPath, stagePath, true, &mapping)
+	report, err := archivePair(ctx, mainPath, holdingsPath, stagePath, true, &mapping, true)
 	if err != nil {
 		return out, err
 	}
@@ -161,6 +169,7 @@ func BusinessPair(ctx context.Context, mainPath, holdingsPath, stagePath, destin
 		ImportID: hashParts(lineage, report.MainSHA256, report.HoldingsSHA256), Lineage: lineage,
 		ProofCounts: map[string]int64{}, ProofReasons: map[string]int64{}, FieldChecks: map[string]int64{}, IssueCounts: map[string]int64{},
 		TimeChecks: map[string]int64{}, TimeCoverage: map[string]TimeRange{},
+		PendingReview: report.PendingReview,
 	}
 	for _, proof := range proofs {
 		out.ProofReasons[proof.Source+"/"+proof.Reason]++
@@ -174,6 +183,16 @@ func BusinessPair(ctx context.Context, mainPath, holdingsPath, stagePath, destin
 		return out, err
 	}
 	defer dst.Close()
+	version, err := businessVersion(ctx, dst)
+	if err != nil {
+		return out, err
+	}
+	ctx = context.WithValue(ctx, businessFormatKey{}, version)
+	out.FormatVersion = version
+	out.VerificationMode = "original_sources_and_stage"
+	if version >= 2 {
+		out.radar = newRadarTracker()
+	}
 	if err := beginBusinessImport(ctx, dst, out.ImportID, report, verifyOnly); err != nil {
 		return out, err
 	}
@@ -181,6 +200,11 @@ func BusinessPair(ctx context.Context, mainPath, holdingsPath, stagePath, destin
 	if err := saveHistoricalProofs(ctx, dst, out.ImportID, proofs, verifyOnly, out.ProofCounts); err != nil {
 		return out, err
 	}
+	stageDB, err := openArchive(ctx, stagePath, report.MainSHA256, report.HoldingsSHA256, true)
+	if err != nil {
+		return out, err
+	}
+	defer stageDB.Close()
 	identities := map[[2]string]bool{}
 	for _, c := range mapping.Candidates {
 		identities[[2]string{c.Source, c.SourceID}] = true
@@ -196,7 +220,7 @@ func BusinessPair(ctx context.Context, mainPath, holdingsPath, stagePath, destin
 				if t.Library != item.name {
 					continue
 				}
-				result, err := businessTable(ctx, src, dst, &out, t, identities, verifyOnly)
+				result, err := businessTable(ctx, src, dst, stageDB, &out, t, identities, verifyOnly)
 				if err != nil {
 					return fmt.Errorf("%s/%s: %w", item.name, t.Table.Name, err)
 				}
@@ -208,10 +232,15 @@ func BusinessPair(ctx context.Context, mainPath, holdingsPath, stagePath, destin
 			return out, err
 		}
 	}
+	out.SourceAndStageChecked = true
+	if err := finishReconciliation(&out); err != nil {
+		return out, err
+	}
 	progress(ctx, "business: integrity and foreign keys", 0, 0)
 	if err := dst.Check(ctx); err != nil {
 		return out, err
 	}
+	out.TargetIntegrityChecked = true
 	err = dst.Query(ctx, func(c *sql.Conn) error {
 		var n int
 		if err := c.QueryRowContext(ctx, "SELECT count(*) FROM m01_import_table WHERE import_id=?", out.ImportID).Scan(&n); err != nil {
@@ -279,7 +308,7 @@ func openBusiness(ctx context.Context, path, lineage string, verifyOnly bool) (*
 			if _, err := tx.ExecContext(ctx, businessDDL); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, "INSERT INTO m01_business_meta VALUES(1,1,?,?)", archiveHash([]byte(businessDDL)), lineage)
+			_, err := tx.ExecContext(ctx, "INSERT INTO m01_business_meta VALUES(1,2,?,?)", archiveHash([]byte(businessDDL)), lineage)
 			return err
 		})
 	} else {
@@ -289,7 +318,7 @@ func openBusiness(ctx context.Context, path, lineage string, verifyOnly bool) (*
 			if err := c.QueryRowContext(ctx, "SELECT version,ddl_hash,lineage FROM m01_business_meta WHERE id=1").Scan(&version, &ddl, &storedLineage); err != nil {
 				return err
 			}
-			if version != 1 || ddl != archiveHash([]byte(businessDDL)) || storedLineage != lineage {
+			if (version != 1 && version != 2) || ddl != archiveHash([]byte(businessDDL)) || storedLineage != lineage {
 				return fmt.Errorf("business schema or lineage mismatch")
 			}
 			return nil
@@ -400,7 +429,7 @@ func nullable(s string) any {
 	return s
 }
 
-func businessTable(ctx context.Context, src *sql.DB, dst *storage.DB, out *BusinessReport, table ArchiveTable, identities map[[2]string]bool, verifyOnly bool) (BusinessTableReport, error) {
+func businessTable(ctx context.Context, src *sql.DB, dst, stageDB *storage.DB, out *BusinessReport, table ArchiveTable, identities map[[2]string]bool, verifyOnly bool) (BusinessTableReport, error) {
 	result := BusinessTableReport{Library: table.Library, Name: table.Table.Name, Disposition: table.Disposition, SourceRows: table.Table.Rows}
 	stage := "business: " + table.Library + "/" + table.Table.Name
 	progress(ctx, stage, 0, result.SourceRows)
@@ -433,48 +462,16 @@ func businessTable(ctx context.Context, src *sql.DB, dst *storage.DB, out *Busin
 		}
 		progress(ctx, fmt.Sprintf("%s (existing prefix %d; rechecking)", stage, prefix), 0, result.SourceRows)
 		err = scanArchiveRows(ctx, src, table.Table, func(page []archiveRow) error {
+			if err := archivePage(ctx, stageDB, table.Library, table.Table.Name, page, true); err != nil {
+				return err
+			}
 			readOnly := verifyOnly || page[len(page)-1].Ordinal <= prefix
 			err := businessPage(ctx, dst, readOnly, func(q archiveQuery, tx *sql.Tx) error {
 				mapped := make([]businessReadback, 0, len(page))
 				for _, row := range page {
-					m, err := mapBusinessRow(out.Lineage, table.Library, table.Table, row)
+					m, err := classifyBusinessRow(ctx, out, table, row, identities, &result)
 					if err != nil {
 						return err
-					}
-					if table.Disposition == "quarantine" {
-						m.Issue = "unknown_table"
-					}
-					if m.SourceID != "" && !identities[[2]string{m.Source, m.SourceID}] {
-						m.Issue = "unmapped_source_identity"
-					}
-					if m.Issue != "" {
-						// No speculative cross-snapshot identity for unresolved rows.
-						m.Key = hashParts("quarantine", out.ImportID, table.Library, table.Table.Name, fmt.Sprint(row.Ordinal))
-						result.Quarantined++
-						out.IssueCounts[m.Issue]++
-					} else {
-						result.Mapped++
-					}
-					for _, f := range m.Fields {
-						unit := "unknown"
-						if f.Unit != nil {
-							unit = *f.Unit
-						}
-						out.FieldChecks[m.Source+"/"+m.Dataset+"/"+f.Field+"/"+unit+"/"+f.Comparison]++
-					}
-					for _, check := range m.Times {
-						key := m.Source + "/" + table.Table.Name + "/" + check.Field
-						out.TimeChecks[key+"/"+check.Quality]++
-						if check.Value != nil {
-							coverage := out.TimeCoverage[key]
-							if coverage.Earliest == "" || compareTime(*check.Value, coverage.Earliest) < 0 {
-								coverage.Earliest = *check.Value
-							}
-							if coverage.Latest == "" || compareTime(*check.Value, coverage.Latest) > 0 {
-								coverage.Latest = *check.Value
-							}
-							out.TimeCoverage[key] = coverage
-						}
 					}
 					v, err := prepareBusinessReadback(row, m)
 					if err != nil {

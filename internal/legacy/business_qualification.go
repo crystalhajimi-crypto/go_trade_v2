@@ -158,22 +158,38 @@ ORDER BY c.finished_at,c.id`)
 // Only direct trader/event/history evidence can confirm an identity here.
 // Nested position rows lacking a source ID remain evidence, not authorization.
 func radarProofs(ctx context.Context, db *sql.DB) (map[string]HistoricalProof, error) {
-	rows, err := db.QueryContext(ctx, `SELECT r.source_id,r.kind,r.id,r.raw_json,p.id,p.endpoint,p.collected_at,p.raw_json,c.id,c.time_range
-FROM radar_records r JOIN radar_observations o ON o.record_id=r.id
-JOIN radar_responses p ON p.id=o.response_id JOIN collection_runs c ON c.id=p.run_id
-WHERE r.source='911quant' AND c.source='911quant' AND c.kind='radar' AND c.status='success'
-AND r.kind IN ('trader','event','history') ORDER BY p.collected_at,p.id,r.id`)
+	rows, err := db.QueryContext(ctx, `WITH linked AS (
+ SELECT r.source_id,r.kind,r.id AS record_id,p.id AS response_id,p.endpoint,p.collected_at,c.id AS run_id,c.time_range,
+ ROW_NUMBER() OVER (PARTITION BY p.id ORDER BY r.id) AS response_row
+ FROM radar_records r JOIN radar_observations o ON o.record_id=r.id
+ JOIN radar_responses p ON p.id=o.response_id JOIN collection_runs c ON c.id=p.run_id
+ WHERE r.source='911quant' AND c.source='911quant' AND c.kind='radar' AND c.status='success'
+ AND r.kind IN ('trader','event','history')
+)
+SELECT l.source_id,l.kind,l.record_id,r.raw_json,l.response_id,l.endpoint,l.collected_at,
+ CASE WHEN l.response_row=1 THEN p.raw_json END,l.run_id,l.time_range
+FROM linked l JOIN radar_records r ON r.id=l.record_id
+JOIN radar_responses p ON p.id=l.response_id
+ORDER BY l.collected_at,l.response_id,l.response_row`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[string]HistoricalProof{}
+	var cachedID int64
+	var cachedResponse []byte
 	for rows.Next() {
 		var id, kind, endpoint, collected, scope string
 		var recordID, responseID, runID int64
 		var raw, response []byte
 		if err := rows.Scan(&id, &kind, &recordID, &raw, &responseID, &endpoint, &collected, &response, &runID, &scope); err != nil {
 			return nil, err
+		}
+		if responseID != cachedID || cachedResponse == nil {
+			if len(response) == 0 {
+				return nil, fmt.Errorf("missing first radar response payload")
+			}
+			cachedID, cachedResponse = responseID, response
 		}
 		if p, ok := out[id]; ok && p.ObservedAt != nil && compareTime(collected, *p.ObservedAt) >= 0 {
 			continue
@@ -193,7 +209,7 @@ AND r.kind IN ('trader','event','history') ORDER BY p.collected_at,p.id,r.id`)
 		if scope != "global" && (scope != id || endpoint != "traders/"+id) {
 			continue
 		}
-		if !radarContains(endpoint, kind, id, raw, response) {
+		if !radarContains(endpoint, kind, id, raw, cachedResponse) {
 			continue
 		}
 		rid, pid, cid := recordID, responseID, runID

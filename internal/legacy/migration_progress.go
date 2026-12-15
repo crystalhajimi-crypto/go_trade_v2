@@ -63,7 +63,11 @@ func progress(ctx context.Context, stage string, done, total int64) {
 	now := time.Now()
 	changed := p.stage != stage
 	if changed {
-		p.stage, p.start = stage, now
+		// The final "checked" message belongs to the same table clock.
+		if stage != p.stage+" checked" {
+			p.start = now
+		}
+		p.stage = stage
 	}
 	p.done, p.total = done, total
 	if changed || now.Sub(p.last) >= 5*time.Second || total > 0 && done == total {
@@ -78,8 +82,12 @@ func (p *progressState) print(now time.Time, heartbeat bool) {
 		kind = "heartbeat"
 	}
 	if p.total > 0 {
-		rate := float64(p.done) / max(elapsed.Seconds(), 0.001)
-		fmt.Fprintf(p.writer, "[%s] %s: %s %d/%d (%.1f%%), %.1f rows/s, elapsed %s\n", now.Format(time.RFC3339), kind, p.stage, p.done, p.total, 100*float64(p.done)/float64(p.total), rate, elapsed.Round(time.Second))
+		if elapsed < time.Second {
+			fmt.Fprintf(p.writer, "[%s] %s: %s %d/%d (%.1f%%), rate n/a, elapsed %s\n", now.Format(time.RFC3339), kind, p.stage, p.done, p.total, 100*float64(p.done)/float64(p.total), elapsed.Round(time.Second))
+		} else {
+			rate := float64(p.done) / elapsed.Seconds()
+			fmt.Fprintf(p.writer, "[%s] %s: %s %d/%d (%.1f%%), %.1f rows/s, elapsed %s\n", now.Format(time.RFC3339), kind, p.stage, p.done, p.total, 100*float64(p.done)/float64(p.total), rate, elapsed.Round(time.Second))
+		}
 	} else {
 		fmt.Fprintf(p.writer, "[%s] %s: %s, elapsed %s\n", now.Format(time.RFC3339), kind, p.stage, elapsed.Round(time.Second))
 	}

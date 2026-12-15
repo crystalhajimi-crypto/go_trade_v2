@@ -15,10 +15,15 @@ import (
 )
 
 type fieldCheck struct {
-	Field      string
-	Value      *string
-	Unit       *string
-	Comparison string
+	Field          string
+	Value          *string
+	Unit           *string
+	Comparison     string
+	LegacyStorage  string  `json:"-"`
+	LegacyValue    *string `json:"-"`
+	UnitExpected   bool    `json:"-"`
+	LegacyUnit     *string `json:"-"`
+	UnitComparable bool    `json:"-"`
 }
 
 type businessRow struct {
@@ -29,6 +34,7 @@ type businessRow struct {
 	Fields                                              []fieldCheck
 	Times                                               []timeCheck
 	Issue                                               string
+	Radar                                               radarRow
 }
 
 type rowCells map[string]archiveCell
@@ -202,9 +208,26 @@ func sourceDecimal(s string) (domain.Decimal, error) {
 func numericCheck(spec fieldSpec, c rowCells, raw map[string]json.RawMessage, kind string) fieldCheck {
 	out := fieldCheck{Field: spec.raw, Comparison: "missing"}
 	old := c[spec.legacy]
+	out.LegacyStorage, out.UnitExpected = old.Kind, spec.unit != ""
+	if old.Kind != "" && old.Kind != "null" {
+		value := old.Value
+		if old.Kind == "text" || old.Kind == "blob" {
+			value = string(old.Bytes)
+		}
+		out.LegacyValue = &value
+	}
 	if spec.unit != "" {
 		if unit := rawText(raw[spec.unit]); unit != "" {
 			out.Unit = &unit
+		}
+		legacyUnit := map[string]string{"marginBalanceAsset": "margin_asset", "totalPnlAsset": "pnl_asset", "pnlCurrency": "pnl_currency", "quantityUnit": "quantity_unit"}[spec.unit]
+		if legacyUnit != "" {
+			if _, exists := c[legacyUnit]; exists {
+				out.UnitComparable = true
+				if unit := c.text(legacyUnit); unit != "" {
+					out.LegacyUnit = &unit
+				}
+			}
 		}
 	}
 	lexical := rawScalar(raw[spec.raw])
@@ -255,6 +278,10 @@ func numericCheck(spec fieldSpec, c rowCells, raw map[string]json.RawMessage, ki
 }
 
 func mapBusinessRow(lineage, library string, table Table, row archiveRow) (businessRow, error) {
+	return mapBusinessRowVersion(lineage, library, table, row, 2)
+}
+
+func mapBusinessRowVersion(lineage, library string, table Table, row archiveRow, version int) (businessRow, error) {
 	out := businessRow{Revision: row.Digest, Dataset: table.Name}
 	if archiveHash(row.Payload) != row.Digest {
 		return out, fmt.Errorf("source row digest mismatch")
@@ -361,6 +388,28 @@ func mapBusinessRow(lineage, library string, table Table, row archiveRow) (busin
 		}
 		out.Fields = append(out.Fields, numericCheck(spec, c, obj, out.RawKind))
 	}
+	if version >= 2 && out.RawKind == "raw_json" {
+		for _, pair := range extraTimePairs(table.Name) {
+			if _, exists := c[pair[1]]; !exists {
+				continue
+			}
+			value := rawScalar(obj[pair[0]])
+			check := timeMSCheck("raw_"+pair[0], value)
+			if table.Name == "radar_records" {
+				check = timeTextCheck("raw_"+pair[0], value)
+			}
+			if t := knownTime(value); t != nil {
+				check.Value, check.Quality = t, "reported"
+			}
+			out.Times = append(out.Times, check)
+		}
+	}
+	if version >= 2 && library == "main" {
+		out.Radar = radarMetadata(table, c)
+		if table.Name == "radar_observations" && out.Radar.Valid && out.Issue == "" && out.RawKind == "" {
+			out.Source, out.RawKind = "911quant", "relation"
+		}
+	}
 	if table.Class == "source_evidence" && out.RawKind == "" {
 		out.Issue = "missing_original_payload"
 	}
@@ -368,4 +417,21 @@ func mapBusinessRow(lineage, library string, table Table, row archiveRow) (busin
 		out.Issue = "missing_radar_kind"
 	}
 	return out, nil
+}
+
+func extraTimePairs(table string) [][2]string {
+	switch table {
+	case "trader_detail_snapshots":
+		return [][2]string{{"startTime", "started_ms"}, {"lastTradeTime", "last_trade_ms"}}
+	case "positions":
+		return [][2]string{{"opened", "opened_ms"}, {"closed", "closed_ms"}, {"updateTime", "updated_ms"}}
+	case "position_revisions":
+		return [][2]string{{"updateTime", "updated_ms"}}
+	case "copier_snapshots":
+		return [][2]string{{"createTime", "created_ms"}}
+	case "radar_records":
+		return [][2]string{{"sourceTime", "source_time"}, {"detectedAt", "detected_at"}}
+	default:
+		return nil
+	}
 }
