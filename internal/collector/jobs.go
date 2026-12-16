@@ -14,18 +14,24 @@ const (
 )
 
 type Job struct {
-	ID            string
-	State         string
-	CreatedMS     int64
-	NextPage      int
-	FirstTotal    *int
-	Owner         *string
-	Generation    int64
-	LeaseUntilMS  *int64
-	StopRequested bool
-	Used          int
-	Budget        int
-	Reason        string
+	ID                 string
+	State              string
+	CreatedMS          int64
+	NextPage           int
+	FirstTotal         *int
+	CommittedPages     int
+	IndexedRows        int
+	MinCommittedTotal  *int
+	MaxCommittedTotal  *int
+	LastCommittedTotal *int
+	ChangedTotalPages  int // committed pages differing from FirstTotal
+	Owner              *string
+	Generation         int64
+	LeaseUntilMS       *int64
+	StopRequested      bool
+	Used               int
+	Budget             int
+	Reason             string
 }
 
 type lease struct {
@@ -35,11 +41,19 @@ type lease struct {
 }
 
 const jobSelect = `SELECT id,state,created_ms,next_page,first_total,owner,generation,lease_until_ms,
-stop_requested,used,budget,reason FROM m01_rank_job`
+stop_requested,used,budget,reason,
+(SELECT count(*) FROM m01_rank_page p WHERE p.job_id=m01_rank_job.id),
+(SELECT count(*) FROM m01_rank_item i WHERE i.job_id=m01_rank_job.id),
+(SELECT min(p.total) FROM m01_rank_page p WHERE p.job_id=m01_rank_job.id),
+(SELECT max(p.total) FROM m01_rank_page p WHERE p.job_id=m01_rank_job.id),
+(SELECT p.total FROM m01_rank_page p WHERE p.job_id=m01_rank_job.id ORDER BY p.page DESC LIMIT 1),
+(SELECT count(*) FROM m01_rank_page p WHERE p.job_id=m01_rank_job.id AND p.total<>m01_rank_job.first_total)
+FROM m01_rank_job`
 
 func scanJob(row scanner) (Job, error) {
 	var j Job
-	err := row.Scan(&j.ID, &j.State, &j.CreatedMS, &j.NextPage, &j.FirstTotal, &j.Owner, &j.Generation, &j.LeaseUntilMS, &j.StopRequested, &j.Used, &j.Budget, &j.Reason)
+	err := row.Scan(&j.ID, &j.State, &j.CreatedMS, &j.NextPage, &j.FirstTotal, &j.Owner, &j.Generation, &j.LeaseUntilMS, &j.StopRequested, &j.Used, &j.Budget, &j.Reason,
+		&j.CommittedPages, &j.IndexedRows, &j.MinCommittedTotal, &j.MaxCommittedTotal, &j.LastCommittedTotal, &j.ChangedTotalPages)
 	return j, err
 }
 

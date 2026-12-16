@@ -503,3 +503,137 @@ func TestScheduledRankingPersistsAcrossHandlesAndSkipsMissedPeriods(t *testing.T
 		t.Fatal(final, calls, err)
 	}
 }
+
+// Vary only the reported population: page size, identity and PNL remain an
+// independent set of invariants, rather than being derived from source total.
+func changeRankingFixture(t *testing.T, page, total int, change func(map[string]any)) []byte {
+	t.Helper()
+	var envelope map[string]any
+	if err := json.Unmarshal(fixtureResponse(page, 1020, false), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	data := envelope["data"].(map[string]any)
+	data["total"] = total
+	if change != nil {
+		change(data)
+	}
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestLivePopulationChangesDoNotInvalidateCompletePages(t *testing.T) {
+	ctx := context.Background()
+	s, clock, root := runtimeFixture(t)
+	transfer(t, s, root)
+	calls := 0
+	// Reproduce the observed 9239 -> 9238 transition at page 10, and
+	// exercise both directions of change without fabricating real data.
+	send := fakeSender(t, &calls, func(page int) response {
+		total := 9239
+		if page >= 10 {
+			total = 9238
+		}
+		if page >= 21 {
+			total = 9240
+		}
+		return response{raw: changeRankingFixture(t, page, total, nil), status: http.StatusOK}
+	})
+	j, err := s.runRanking(ctx, "varying-total", send, fakeWait(clock), nil)
+	if err != nil || j.State != "complete" || j.CommittedPages != Pages || j.IndexedRows != Top ||
+		j.Used != Pages || calls != Pages || j.FirstTotal == nil || *j.FirstTotal != 9239 ||
+		j.MinCommittedTotal == nil || *j.MinCommittedTotal != 9238 ||
+		j.MaxCommittedTotal == nil || *j.MaxCommittedTotal != 9240 ||
+		j.LastCommittedTotal == nil || *j.LastCommittedTotal != 9240 ||
+		j.ChangedTotalPages != 25 {
+		t.Fatalf("population changes: %+v calls=%d err=%v", j, calls, err)
+	}
+	status, err := s.Status(ctx)
+	if err != nil || !status.RankingHealthy || status.EffectiveActivities["core"] != Deep ||
+		status.LatestPublication == nil || *status.LatestPublication != j.ID {
+		t.Fatalf("publication: %+v %v", status, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, s.path, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got, err := reopened.runRanking(ctx, j.ID, send, fakeWait(clock), nil)
+	if err != nil || got.State != "complete" || got.ChangedTotalPages != 25 || calls != Pages {
+		t.Fatalf("idempotency after reopen: %+v calls=%d %v", got, calls, err)
+	}
+	pub, err := reopened.Latest(ctx, Top)
+	if err != nil || !pub.Fresh || len(pub.Items) != Top {
+		t.Fatalf("published row coverage: %d %v", len(pub.Items), err)
+	}
+}
+
+func TestPopulationChangesNeverExcuseCoverageOrOrderingFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		page   int
+		total  int
+		change func(map[string]any)
+		reason string
+	}{
+		{"below-top1000", 2, 999, nil, "invalid_ranking_response"},
+		{"short-page", 2, 9238, func(d map[string]any) { d["list"] = d["list"].([]any)[:29] }, "invalid_ranking_response"},
+		{"duplicate", 2, 9238, func(d map[string]any) { d["list"].([]any)[0].(map[string]any)["leadPortfolioId"] = "id-0001" }, "cross_page_identity_duplicate"},
+		{"order-drift", 2, 9238, func(d map[string]any) { d["list"].([]any)[0].(map[string]any)["pnl"] = "99999.125" }, "cross_page_order_drift"},
+		{"last-page-tail-duplicate", Pages, 9238, func(d map[string]any) { d["list"].([]any)[10].(map[string]any)["leadPortfolioId"] = "id-0001" }, "cross_page_identity_duplicate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s, clock, root := runtimeFixture(t)
+			transfer(t, s, root)
+			calls := 0
+			j, err := s.runRanking(ctx, "invalid-population", fakeSender(t, &calls, func(page int) response {
+				if page == tc.page {
+					return response{raw: changeRankingFixture(t, page, tc.total, tc.change), status: http.StatusOK}
+				}
+				return response{raw: changeRankingFixture(t, page, 9239, nil), status: http.StatusOK}
+			}), fakeWait(clock), nil)
+			if err == nil || j.State != "failed" || j.Reason != tc.reason || calls != tc.page || j.Used != calls ||
+				j.CommittedPages != tc.page-1 || j.IndexedRows != (tc.page-1)*PageSize {
+				t.Fatalf("failure evidence: %+v calls=%d err=%v", j, calls, err)
+			}
+			status, err := s.Status(ctx)
+			if err != nil || status.LatestPublication != nil || status.RankingHealthy ||
+				status.Qualifications["historical_verified"] != 2 || status.RequestsLastHour != calls+1 {
+				t.Fatalf("bad page granted authorization or lost budget: %+v %v", status, err)
+			}
+		})
+	}
+}
+
+func TestPopulationMetadataMustMatchOriginalPageAtPublication(t *testing.T) {
+	ctx := context.Background()
+	s, clock, root := runtimeFixture(t)
+	transfer(t, s, root)
+	calls := 0
+	tampered := false
+	j, err := s.runRanking(ctx, "tampered-total", fakeSender(t, &calls, nil), fakeWait(clock), func(j Job, stage string) {
+		if stage != "response_committed" || j.NextPage != Pages || tampered {
+			return
+		}
+		tampered = true
+		if err := s.db.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, "UPDATE m01_rank_page SET total=total+1 WHERE job_id=? AND page=10", j.ID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err == nil || !tampered || j.State != "failed" || j.Reason != "batch_readback_failed" || calls != Pages {
+		t.Fatalf("altered page metadata accepted: %+v calls=%d err=%v", j, calls, err)
+	}
+	status, err := s.Status(ctx)
+	if err != nil || status.LatestPublication != nil || status.RankingHealthy {
+		t.Fatalf("altered evidence published: %+v %v", status, err)
+	}
+}

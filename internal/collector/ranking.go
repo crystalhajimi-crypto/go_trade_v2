@@ -52,6 +52,7 @@ type rankingPage struct {
 	total   int
 	length  int
 	entries []entry
+	allIDs  []string // includes the unindexed tail of the final page
 }
 
 // uniqueObject rejects ambiguous duplicate JSON keys rather than silently
@@ -177,6 +178,7 @@ func parsePage(raw []byte, page int) (rankingPage, error) {
 			return p, fmt.Errorf("invalid or repeated ranking identity")
 		}
 		seen[id] = true
+		p.allIDs = append(p.allIDs, id)
 		pnl, err := parsePNL(obj["pnl"])
 		if err != nil || !pnl.Known() {
 			return p, fmt.Errorf("ranking PNL missing or invalid")
@@ -291,9 +293,10 @@ func (s *Store) storeResult(ctx context.Context, l lease, r reservation, respons
 			reason = "stale_batch_or_reservation"
 		}
 		if reason == "" {
-			if j.FirstTotal != nil && *j.FirstTotal != parsed.total {
-				reason = "reported_total_changed"
-			}
+			// The live source's reported population is not a snapshot token.
+			// parsePage already requires each page to cover its requested
+			// range and total >= Top. Keep that page's actual total instead
+			// of rejecting harmless changes in the reported population.
 			if r.page > 1 {
 				var prior string
 				if err := tx.QueryRowContext(ctx, "SELECT pnl FROM m01_rank_item WHERE job_id=? AND rank_number=?", job, (r.page-1)*PageSize).Scan(&prior); err != nil {
@@ -311,9 +314,9 @@ func (s *Store) storeResult(ctx context.Context, l lease, r reservation, respons
 					reason = "cross_page_order_drift"
 				}
 			}
-			for _, item := range parsed.entries {
+			for _, identity := range parsed.allIDs {
 				var duplicate bool
-				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM m01_rank_item WHERE job_id=? AND source_id=?)", job, item.id).Scan(&duplicate); err != nil {
+				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM m01_rank_item WHERE job_id=? AND source_id=?)", job, identity).Scan(&duplicate); err != nil {
 					return err
 				}
 				if duplicate {
@@ -379,7 +382,11 @@ func verifiedRankSet(ctx context.Context, tx *sql.Tx, id string) (map[string]int
 	}
 	out := make(map[string]int, Top)
 	var previous domain.Decimal
-	var total int
+	var firstTotal *int
+	if err := tx.QueryRowContext(ctx, "SELECT first_total FROM m01_rank_job WHERE id=?", id).Scan(&firstTotal); err != nil {
+		return nil, err
+	}
+	allSeen := make(map[string]bool, Pages*PageSize)
 	var lastObserved int64
 	for page := 1; page <= Pages; page++ {
 		var raw, request []byte
@@ -403,10 +410,17 @@ AND r.source='binance_copy' AND r.endpoint='ranking' AND r.outcome='success' AND
 		if err != nil || parsed.total != reported || parsed.length != length {
 			return nil, fmt.Errorf("ranking page raw readback mismatch")
 		}
-		if page == 1 {
-			total = parsed.total
-		} else if total != parsed.total {
-			return nil, fmt.Errorf("ranking total drift")
+		if page == 1 && (firstTotal == nil || *firstTotal != parsed.total) {
+			return nil, fmt.Errorf("ranking first total readback mismatch")
+		}
+		// Cross-check every observed identity, including the raw-only
+		// trailing rows on the final page. They can reveal page drift
+		// even though they do not participate in Top1000 membership.
+		for _, identity := range parsed.allIDs {
+			if allSeen[identity] {
+				return nil, fmt.Errorf("ranking page identity repeated")
+			}
+			allSeen[identity] = true
 		}
 		rows, err := tx.QueryContext(ctx, "SELECT rank_number,source_id,page_index,pnl FROM m01_rank_item WHERE job_id=? AND page=? ORDER BY rank_number", id, page)
 		if err != nil {
