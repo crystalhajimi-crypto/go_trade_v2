@@ -20,6 +20,9 @@ func run(args []string, stdout, stderr io.Writer, lookup func(string) (string, b
 }
 
 func runContext(ctx context.Context, args []string, stdout, stderr io.Writer, lookup func(string) (string, bool)) int {
+	if len(args) > 0 && args[0] == "m01" {
+		return runM01(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "legacy" {
 		return runLegacy(ctx, args[1:], stdout, stderr)
 	}

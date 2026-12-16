@@ -87,6 +87,25 @@ func TestCompactExistingV1(t *testing.T) {
 	if err != nil || !verified.Complete || verified.RadarLinks.Verified != 2 || verified.Reconciliation.Unaccounted != 0 {
 		t.Fatal("independent verification failed", err)
 	}
+	seeds, err := ReadRuntimeSeeds(ctx, target)
+	if err != nil || int64(len(seeds.Items)) != verified.TotalIdentities || seeds.Lineage != "fixture" || seeds.SHA256 == "" {
+		t.Fatal("verified compact seed failed", err)
+	}
+	qualified, pending := 0, 0
+	for _, item := range seeds.Items {
+		if item.Proof.State == "historical_verified" {
+			qualified++
+		}
+		if item.Proof.State == "pending_review" {
+			pending++
+		}
+	}
+	if int64(qualified) != verified.TotalHistoricalEligible || pending != 1 {
+		t.Fatal("runtime seed invented or lost qualification", qualified, pending)
+	}
+	if _, err := ReadRuntimeSeeds(ctx, original); err == nil {
+		t.Fatal("uncompacted source accepted")
+	}
 	repeated, err := CompactBusiness(ctx, original, target, "fixture")
 	if err != nil || repeated.TotalRevisions != next.TotalRevisions || repeated.TotalRawEvidence != next.TotalRawEvidence {
 		t.Fatal("repeat conversion changed counts", err)

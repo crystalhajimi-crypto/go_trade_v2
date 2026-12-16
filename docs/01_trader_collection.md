@@ -1,6 +1,6 @@
 # M01 交易员数据采集
 
-2026-12-16 · V1.1–V1.2 A 批真实离线迁移本机验收达成，PR #14 收尾待评审合并；V1.3–V1.5 尚未实施。依赖：M00 已验收。
+2026-12-16 · V1.1–V1.2 A 批真实离线验收通过，PR #14 已合并（main 56bdd3f）；V1.3–V1.5 B 批本机真实种子、共享限流接管、完整34页Top1000、同批次幂等及准入抽样通过（PR #15），收尾后进入 C 批。依赖：M00 已验收。
 
 职责：Binance、911Quant、永久研究资格、排行榜、订单、仓位、资金、分页及调度。
 
@@ -266,3 +266,107 @@ $v.ProofCounts
 恢复流程使用停写无sidecar的独立文件 legacy backup、恢复新路径文件及源/备份/恢复 SHA256 比较，再在恢复副本运行 evidence-import；用户提供的是脚本尾部 Repeat Import PASS，前置 Backup PASS/Restore SHA256 PASS 两行未单独附出，按连续脚本的退出检查判断前置步骤完成，不声称直接看到各SHA值。原先已验收业务库未作为重复导入写入目的地。该流程不等同于公共 db backup/db restore 在线大库实测；实际存储预算和运行库备份/恢复仍需D批验证。保留旧源、暂存、格式1、格式2和备份；不自动删除、不切换运行库。
 
 结论：A 批离线数据迁移、独立对账、差异解释、资格专项处置和恢复副本幂等本机验收达成；未启用远程请求或任何活跃深采授权。B 批 V1.3–V1.5 下一步为 ADR-024 动态准入、共享预算/旧guard接管、完整榜单；先完成本 PR 文档收尾CI/评审及合并，以合并后的 main 为基线。M01 私有格式2与公共运行schema、版本分配对接由 00 总控协调；不能把已验收离线证据库直接接管运行。Issue #2 为全模块 Epic，继续开放至D批正式验收。
+
+## 2026-12-16 · B 批 V1.3–V1.5 集中交付
+
+基于已合并 A 批的 main 56bdd3f；本轮新增独立 M01 runtime，复用 M00 schema 1/storage/clock，使用模块私有 m01_runtime_meta、m01_member、m01_rank_job/schedule/page/item、m01_source_status、m01_guard/request/payload、m01_lifecycle_event。未改公共 migration、未覆盖离线业务归档、未改其他模块，不把离线证据复制为可执行旧任务。因为公共 scheduler 尚无共享预算/租约原子钩子，本批私有任务/租约与请求记账在同一 storage.Write 事务；公共调度契约与正式统一 schema 后续由00协调，不另行改变已验收公共接口。
+
+| 子版本 | 具体已实现 | 验收状态 |
+|---|---|---|
+| V1.3 | 只读紧凑格式2种子核验（单一完整导入、身份覆盖、证明关联、前后文件哈希）；永久资格与活动授权独立；ADR-024 Core/退100/退1000/归档状态、真实回归和幂等回归事件、补缺待办；unknown/pending_review/not_confirmed/归档禁深采 | 固定时钟、完整榜单合成数据、格式2样本通过；本机真实种子待验 |
+| V1.4 | 读取并核对旧 guard/config，不删除锁、不重置消耗；排他标记及每次持久记账外部 seal；来源滚动窗口、排名端点额度、榜单预留、任务独立额度、间隔、失败退避/Retry-After、页边界暂停/续跑/取消、跨进程租约代次、过期恢复；持久榜单周期与优先任务占位 | 合成故障、固定时钟、两句柄及重复批次通过；Windows 锁行为与真实 guard 待验 |
+| V1.5 | 固定 Binance 90D/PNL/DESC/PUBLIC POST 适配器，34页 Top1000，原始响应按 SHA256 去重、请求/响应回执、完整回读校验、原子发布与资格更新；前一完整榜单查询、持久事件游标、状态与进度 | 合成1000行/34次、重放及异常批次不发布通过；真实请求未执行 |
+
+具体语义及安全边界：
+
+- 种子从已独立对账的 format2/单快照业务库只读提取，初始化需要人工 `--verified` 明确确认；独立写入新 runtime。真实 A 批预期 1963/191/1771/1，初始活动全部 unknown，不因已履行离线迁移自动授权。保留原资格 proof 与种子摘要；后续满足完整实时 Top100 证据才可新增资格。现有 pending 不人为授权。种子上限100000身份，超过则明确拒绝，不截断；不会在初始化时读取并复写全部历史载荷。
+- 策略默认 30/14 天、最大可比较间隔48h、单批最长30m（首个已记账请求起算）；初始化可显式配置，保存在 runtime 内。观察只累计两个连续有效、同口径榜单之间的可比较时间，失败/停顿/长期缺口不补时；仅有历史证明、首次有效榜单已在101–1000或未入榜时仍不得推断新的活跃期；实际进退、回归才触发。归档保留原证据及历史资格，重新进入1000可开启一次30天观察，回100恢复核心。旧普通身份离榜不产生深采/退出事件。911Quant 保留种子资格但活动一律 unknown，待 C 批独立适配器和授权策略。回归事件及 backfill_pending 持久存储，具体水位补采执行归 C 批。
+- 所有 B 批真实 HTTP 只能由显式 `ranking --live` 或 `schedule-tick --live` 触发。仅 Binance 排名接口已接入外部发送门禁；深采/雷达/Smart Money/探测等外部适配器尚未实现，不存在绕行发送。授权查询不是发送许可；C 批新增实际发送入口必须在同一原子门禁内重新校验身份、活跃能力、租约、每端点预算及外部 seal。预留为 min(旧来源上限,40)，排名请求单批预算40（34页+6预留），并非自动重试40次；失败批次终止，下一批新ID、重新完整采集。P0榜单为唯一已实现的联网队列，P1–P3 深采队列和完整跨类别优先级/饥饿观测归 C/D 批。
+- 接管只兼容核对过的旧项目 guard 文件/锁协议。必须由操作员确认所有旧采集及其他共享上游请求者停止，且旧锁目录不存在、历史与配置完整可读，不清除已有旧锁。旧数据/配置不被改写；在旧锁目录创建非旧 owner-v2 格式的持久排他标记，审阅的旧 guard 会拒绝未知内容。未审阅旧二进制或人为删锁无法保证排他。旧来源日志中未能可靠分类至端点的请求保守计入排名端点窗口；空历史等待整小时；未知字段、时钟回退、文件改动、锁/预算 seal 不一致停止联网。每次请求先提交不可退款的 debit，再更新外部 seal，最后重查租约、标记、额度和停止条件；崩溃后已消耗不退款，过期不可确定在途请求使批次失败并至少冷却一小时。429 尊重 Retry-After 且至少一小时，401/403/418 不自动解除；其他失败退避。旧 guard 不变、更换/移除锁或复制旧 runtime 都不能作为自动解除手段。接管中断/外部 seal 不匹配需人工对账，当前没有自动修复或回退解锁命令，运行库恢复后预算/阻断状态实际对账仍属D批。禁止随意清理标记或并行启动旧采集器。
+- Top1000 固定34页(30/页)，完整响应成功、逐页报告总数和预期页长、身份/排名唯一、精确十进制 PNL 降序、逐页请求及原始哈希回读；末页超出1000的载荷只保留不索引。接口无原子 snapshot token，当前一致性校验不能证明所有页在同一瞬间形成。初始 fffee9d 把总数变化当作整批失败，实际第10页出现总数波动；下文整改后，总数变化本身只作为可审计指标，任何真实覆盖不足、重复身份、排序漂移或证据不一致仍拒绝发布。超限响应保留明确失败及有限响应片段，不把截取内容视为完整证据。候选字段原文保留，缺失不补零；不计算研究排名或收益。失败、暂停中途、过期及不新鲜覆盖使旧榜单仍可展示但活动授权保守 unknown。
+- `schedule` 持久配置1h–168h周期（显式指定；默认未启用）；`schedule-tick` 到期才原子创建一份批次，跨进程复用同一ID，与手动互斥，停机不补发多周期积压；终态后从观察到终态时刻起安排下一周期，已暂停需手动 resume。B 批提供单次 tick 而非常驻服务，由外部 Windows 任务调度/后续 M08 显式触发；不自动安装任务、不后台开网。手动/自动都共享同一 guard。状态返回配置、剩余额度所需窗口用量、冷却及最近任务；排名查询上限1000、原始项合计16MiB（超限返回错误）；事件按 rowid 分页。
+- 新增单元测试：合成有效完整榜单、原始字段null、重复批次不发请求，状态/资格/事件及查询，普通和待核验零授权，无接管零调用，锁拒绝，暂停续跑/跨句柄租约，过期在途扣费，429、滚动窗和旧端点计费、外部 seal 或旧文件变更阻断，固定时钟边界、错误/重复数据、精确 PNL、调度持久化/漏周期不追发，以及 compact fixture 的真实格式2种子读取。Linux Go 1.25.0 本轮 `go test -count=1 -cover ./...` 八包成功（collector 70.1%），`go vet ./...`、`go build ./...`、`go mod verify`、`git diff --check` 通过。合成数据不代表远程字段已真实核验；待本次 PR CI 和下面本机验收。
+
+### B 批本机验收顺序（先离线）
+
+```powershell
+cd D:\Projects\go_trade_v2
+git fetch origin
+git switch feature/m01-collection-v1.5
+git pull --ff-only
+git log -1 --oneline
+go test ./...
+if ($LASTEXITCODE -ne 0) { throw "test failed" }
+go vet ./...
+if ($LASTEXITCODE -ne 0) { throw "vet failed" }
+go build ./...
+if ($LASTEXITCODE -ne 0) { throw "build failed" }
+$compact = "data/m01-business-compact-20261215.db"
+$runtime = "data/m01-runtime-20261216.db"
+# 仅当 $compact 确实是 A 批通过独立对账的停写格式2文件。runtime 必须是新路径。
+go run ./cmd/gotrade m01 init $runtime $compact --verified
+if ($LASTEXITCODE -ne 0) { throw "runtime init failed" }
+go run ./cmd/gotrade m01 status $runtime
+go run ./cmd/gotrade m01 latest $runtime
+# 替换成实际旧项目根目录，只读盘点，不接管、不联网。
+$oldRoot = "D:\Projects\go_trade"
+go run ./cmd/gotrade m01 inspect-guard $oldRoot
+```
+
+离线预期：1963/191/1771/1（相同 A 快照）、全部活动 unknown、没有有效发布、没有新请求、HandoffReady=false。将实际状态汇总和只读 guard 检查提供验收，不提供源身份/原始载荷或秘密。核对旧进程、guard 文件时间、限流、现有锁、其他共享请求者，再做实际接管，不急于执行下列命令。
+
+接管后真实试运行（**仅在上述核对通过、停止全部旧及共享请求者的前提下**）：
+
+```powershell
+go run ./cmd/gotrade m01 takeover $runtime $oldRoot --old-stopped
+go run ./cmd/gotrade m01 status $runtime
+# HandoffReady=true 且预算、阻断状态正常才运行；不得通过删除锁解除阻断。
+$batch = "rank-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+go run ./cmd/gotrade m01 ranking $runtime $batch --live
+go run ./cmd/gotrade m01 job $runtime $batch
+go run ./cmd/gotrade m01 status $runtime
+# 复跑相同已完成ID验证 Used/共享窗口/事件不增加；暂停/续跑在另一终端。
+# go run ./cmd/gotrade m01 pause $runtime $batch
+# go run ./cmd/gotrade m01 resume $runtime $batch
+# go run ./cmd/gotrade m01 ranking $runtime $batch --live
+# 仅真实完整发布后查看本地样本；勿提交原始响应。
+go run ./cmd/gotrade m01 latest $runtime 5
+# 周期由用户确认后显式配置；外部调度调用 tick，无隐式请求。
+# go run ./cmd/gotrade m01 schedule $runtime 24h
+# go run ./cmd/gotrade m01 schedule-tick $runtime --live
+```
+
+B 批退出门槛：Windows 本机真实种子及只读 guard 核对，接管前后真实消耗/锁不重置、一个有效完整真实 Top1000、重复批次零新请求，以及失败和续跑可审计。保持 draft，未声明 B 批正式通过，不关闭 Issue #2。C/D 批实际采集、长期资源、调度优先级、恢复和数据对账仍需按计划验收。
+
+## 2026-12-16 · B 批真实分页验收整改（PR #15）
+
+初始代码 fffee9d [Push CI](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49754836381)、[PR CI](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49754843943) completed/success。Windows 用户本机 test/vet/build 无报错；真实格式2种子初始化、重新读取一致（1963身份，191已核验、1771未确认、1待核验，初始活动全部unknown，外部请求0）。旧 guard 只读盘点239历史请求、最近1h 0、8s/500/排名80；旧锁仅已过一个窗口的 write-pending，旧项目离线恢复命令在 OS 锁校验后归档原锁、保留原限流记录，无联网。真实接管 HandoffReady=true、GuardBlocked=false、RankingReserve=40，未清空消耗。用户核对紧凑原件/备份及旧快照/备份 SHA256 一致，执行删除4个冗余格式1/恢复演练副本；保留格式2及备份、旧快照及备份、Stage、旧项目主/holdings/WAL、guard配置状态和接管标记。不再要求使用已删除的格式1文件。
+
+首次真实采集 2026-12-16 18:16:33–18:17:47 UTC：连续9页成功、270条索引；第10页返回成功JSON及30行，报告总人数由9239变为9238，跨页身份重复0（用户实际只读原始证据盘点前10页，每页30行）。失败原因 reported_total_changed；Used=10、NextPage=10、没有发布、资格及活动状态未变化；真实持久滚动扣费10、源冷却约60s，未自动重试。此为实测通过的请求间隔、失败拒绝发布与保留证据，不是真实完整 Top1000 通过。
+
+整改：
+- 逐页 total 代表该次返回的可见人口规模，不是原子快照 token，也不是已采集身份数量。仅总数发生变化不再作为整批失败条件；仍要求每页报告 total>=1000，实际页长等于 min(30,total-offset)，固定口径的34页及1000个唯一连续排名、每页/跨页准确PNL降序、全部原始请求/响应哈希和回执回读匹配。禁止通过截断、补零、忽略缺口或重复补齐1000。末页超出1000的原始身份也参加跨页重复检查，但不创建额外身份/排名记录。
+- 所有报告总数逐页保持实际值（原始 JSON、m01_rank_page.total）。首值与第一提交页核验；新增 job/status 汇总 CommittedPages、IndexedRows、Min/Max/LastCommittedTotal、ChangedTotalPages（已提交且不同于首值的页数）。这些字段查询原有表，不引入 DDL 或改动现有库；失败的原始响应仍通过原请求回执保存，不算已提交页、不计入已提交总数汇总。缺少完整覆盖或检测到实际排序/身份漂移仍整体失败；没有证据能保证各页同一瞬间形成，不把该观察批次宣称为交易所原子时间快照。
+- 无新增请求、无修改限流、无重置预算、无迁移/重新接管、无自动重试。先前失败批次仍为终态并保留10次请求。新增合成回归：第10页9239→9238、之后增加，34页1000行发布及重开幂等；变化伴随 total<1000、短页、重复身份、跨页排序异常或末页原始尾部重复仍拒绝发布；已提交总数元数据被修改但原始响应不一致时，最终回读仍失败。
+- 验收：先确认本提交 Go test/vet/build 与双平台 CI；用户使用原 `data/m01-runtime-20261216.db`，不要重跑 init 或 takeover，不删锁、不恢复旧 runtime 备份、不重置时间/额度。待 guard 自然恢复（HandoffReady=true、GuardBlocked=false 且排名滚动额度充足），创建新批次ID执行一次 `m01 ranking ... --live`，然后查询 job/status。完成预期 State complete、CommittedPages=34、IndexedRows=1000、Used=34、RankingHealthy=true、核心100；检查实际 totals 汇总及资格计数。仍不成功时保留输出及证据，不盲目重试。不关闭 #2，不合并 draft，待 B 批完整真实验收。
+
+本次代码的本地 Linux Go 1.25.0 验证：`go test -count=1 -cover ./...` 八包成功（collector 70.7%）；`go vet ./...`、`go build ./...`、`go mod verify`、`git diff --check` 均成功。真实用户数据库及网络未在开发环境访问；本次新提交的双平台CI和修复后的真实批次另行核验。
+
+## 2026-12-16 · B 批 V1.3–V1.5 真实验收结论（PR #15）
+
+验收代码 8c13084；[Push CI](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49871180326) 与 [PR CI](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49871192648) 均 completed/success。用户 Windows 本机真实采集与只读综合验收如下（只记录汇总，无原始载荷、数据库或来源身份）。
+
+| 验收项 | 实际结果 |
+|---|---|
+| 成功批次 | 2026-12-16 18:29:17–18:33:44 UTC，约4m26s；State=complete，NextPage=35，CommittedPages=34，IndexedRows=1000，Used=34/Budget=40 |
+| 发布及覆盖 | RankingHealthy=true，HandoffReady=true，GuardBlocked=false；首/最小/最大/末页报告总人数均9236；ChangedTotalPages=0；真实并未在本成功批次遇到人口波动，变化允许场景由合成测试覆盖 |
+| 身份与资格 | 1963→2161（+198），historical_verified 191→204（+13），not_confirmed 1771→1956（+185），pending_review=1不变 |
+| 当前活动 | 100 core，2061 unknown；永久资格不等同活跃授权 |
+| 真实请求与旧预算 | 最近1h 44=首失败10+成功34；每8秒间隔、500来源小时额度、80排名小时额度、40榜单预留。原239次历史与44次新请求共283条持久记账 |
+| 原始响应/页/排名 | m01_payload 44；m01_rank_page 43=9+34；m01_rank_item 1270=270失败批已提交索引+1000成功批发布索引。失败批不被发布、保留原始证据与扣费 |
+| 同ID重复执行 | 用户实际 Repeat Ranking: PASS；已完成ID重复调用返回complete/Used=34，前后六表记录数完全一致（283/44/43/1270/2161/13），无新增请求、证据、页、排名、身份或生命周期事件 |
+| 榜单读回 | Ranking Readback: PASS；最新发布一致、Fresh=true、1000项连续排名且1000个唯一来源身份 |
+| 准入只读抽样 | Core Authorization: PASS（允许），Ordinary Authorization: PASS（拒绝），Pending Authorization: PASS（拒绝），Radar Authorization: PASS（尚未确认活动，拒绝） |
+| 最终检查 | 用户输出 B Batch Final Check: PASS；真实持久 lifecycle_event 共13条，复跑不增 |
+
+B 批退出：V1.3–V1.5 按此范围本机验收达成；PR #15 收尾为文档，不改变已验收代码或运行库。真实暂停/强退恢复、长时间运行及备份后预算对账不是上述本机脚本实测项；此前合成固定时钟及跨句柄故障测试覆盖状态边界，完整实地故障演练归D批。尚未实际联网深采或采集 911Quant，读取 authorize 不等同请求适配器已接入；不宣称所有深采入口已实际验证。后续 C 批 V1.6–V1.7 基于合并后的main，集中接入 Binance详情/订单/仓位/资金/跟单者、补采执行、实际跨类别优先级与911Quant独立适配器/活动/预算。所有新发送入口必须复用原子门禁，不能因已通过排行榜而绕过。运行库继续使用当前文件及已接管 guard，不重建、不清锁、不启用旧采集器；Stage 及源/格式2备份保留至 D 批最终对账，通过后再决定清理。用户未配置常驻调度，Schedule=null，不擅自启用。Issue #2 保持开放，D 批正式验收后关闭。公共进度同步交00总控协调。
