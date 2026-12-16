@@ -1,6 +1,6 @@
 # M01 交易员数据采集
 
-2026-12-16 · V1.1–V1.2 A 批真实离线验收通过，PR #14 已合并（main 56bdd3f）；V1.3–V1.5 B 批 Windows 实库种子、旧 guard 接管与首次9页实测通过，第10页总人数波动触发保护，修复后待完整34页真实复验。依赖：M00 已验收。
+2026-12-16 · V1.1–V1.2 A 批真实离线验收通过，PR #14 已合并（main 56bdd3f）；V1.3–V1.5 B 批本机真实种子、共享限流接管、完整34页Top1000、同批次幂等及准入抽样通过（PR #15），收尾后进入 C 批。依赖：M00 已验收。
 
 职责：Binance、911Quant、永久研究资格、排行榜、订单、仓位、资金、分页及调度。
 
@@ -351,3 +351,22 @@ B 批退出门槛：Windows 本机真实种子及只读 guard 核对，接管前
 - 验收：先确认本提交 Go test/vet/build 与双平台 CI；用户使用原 `data/m01-runtime-20261216.db`，不要重跑 init 或 takeover，不删锁、不恢复旧 runtime 备份、不重置时间/额度。待 guard 自然恢复（HandoffReady=true、GuardBlocked=false 且排名滚动额度充足），创建新批次ID执行一次 `m01 ranking ... --live`，然后查询 job/status。完成预期 State complete、CommittedPages=34、IndexedRows=1000、Used=34、RankingHealthy=true、核心100；检查实际 totals 汇总及资格计数。仍不成功时保留输出及证据，不盲目重试。不关闭 #2，不合并 draft，待 B 批完整真实验收。
 
 本次代码的本地 Linux Go 1.25.0 验证：`go test -count=1 -cover ./...` 八包成功（collector 70.7%）；`go vet ./...`、`go build ./...`、`go mod verify`、`git diff --check` 均成功。真实用户数据库及网络未在开发环境访问；本次新提交的双平台CI和修复后的真实批次另行核验。
+
+## 2026-12-16 · B 批 V1.3–V1.5 真实验收结论（PR #15）
+
+验收代码 8c13084；[Push CI](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49871180326) 与 [PR CI](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49871192648) 均 completed/success。用户 Windows 本机真实采集与只读综合验收如下（只记录汇总，无原始载荷、数据库或来源身份）。
+
+| 验收项 | 实际结果 |
+|---|---|
+| 成功批次 | 2026-12-16 18:29:17–18:33:44 UTC，约4m26s；State=complete，NextPage=35，CommittedPages=34，IndexedRows=1000，Used=34/Budget=40 |
+| 发布及覆盖 | RankingHealthy=true，HandoffReady=true，GuardBlocked=false；首/最小/最大/末页报告总人数均9236；ChangedTotalPages=0；真实并未在本成功批次遇到人口波动，变化允许场景由合成测试覆盖 |
+| 身份与资格 | 1963→2161（+198），historical_verified 191→204（+13），not_confirmed 1771→1956（+185），pending_review=1不变 |
+| 当前活动 | 100 core，2061 unknown；永久资格不等同活跃授权 |
+| 真实请求与旧预算 | 最近1h 44=首失败10+成功34；每8秒间隔、500来源小时额度、80排名小时额度、40榜单预留。原239次历史与44次新请求共283条持久记账 |
+| 原始响应/页/排名 | m01_payload 44；m01_rank_page 43=9+34；m01_rank_item 1270=270失败批已提交索引+1000成功批发布索引。失败批不被发布、保留原始证据与扣费 |
+| 同ID重复执行 | 用户实际 Repeat Ranking: PASS；已完成ID重复调用返回complete/Used=34，前后六表记录数完全一致（283/44/43/1270/2161/13），无新增请求、证据、页、排名、身份或生命周期事件 |
+| 榜单读回 | Ranking Readback: PASS；最新发布一致、Fresh=true、1000项连续排名且1000个唯一来源身份 |
+| 准入只读抽样 | Core Authorization: PASS（允许），Ordinary Authorization: PASS（拒绝），Pending Authorization: PASS（拒绝），Radar Authorization: PASS（尚未确认活动，拒绝） |
+| 最终检查 | 用户输出 B Batch Final Check: PASS；真实持久 lifecycle_event 共13条，复跑不增 |
+
+B 批退出：V1.3–V1.5 按此范围本机验收达成；PR #15 收尾为文档，不改变已验收代码或运行库。真实暂停/强退恢复、长时间运行及备份后预算对账不是上述本机脚本实测项；此前合成固定时钟及跨句柄故障测试覆盖状态边界，完整实地故障演练归D批。尚未实际联网深采或采集 911Quant，读取 authorize 不等同请求适配器已接入；不宣称所有深采入口已实际验证。后续 C 批 V1.6–V1.7 基于合并后的main，集中接入 Binance详情/订单/仓位/资金/跟单者、补采执行、实际跨类别优先级与911Quant独立适配器/活动/预算。所有新发送入口必须复用原子门禁，不能因已通过排行榜而绕过。运行库继续使用当前文件及已接管 guard，不重建、不清锁、不启用旧采集器；Stage 及源/格式2备份保留至 D 批最终对账，通过后再决定清理。用户未配置常驻调度，Schedule=null，不擅自启用。Issue #2 保持开放，D 批正式验收后关闭。公共进度同步交00总控协调。
