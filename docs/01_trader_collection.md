@@ -1,6 +1,6 @@
 # M01 交易员数据采集
 
-2026-12-12 · V1 设计草案，未实现。依赖：M00。
+2026-12-16 · V1.1–V1.2 A 批真实离线迁移本机验收达成，PR #14 收尾待评审合并；V1.3–V1.5 尚未实施。依赖：M00 已验收。
 
 职责：Binance、911Quant、永久研究资格、排行榜、订单、仓位、资金、分页及调度。
 
@@ -23,10 +23,246 @@ Binance 旧基础 /bapi/futures/v1/friendly/future/copy-trade；911Quant 旧基�
 - [ ] 真实接口字段、分页、边界、缺失、重复与修订核验。
 - [ ] 所有入口统一准入；普通Top1000零额外深采请求。
 - [ ] 重启、暂停、限流、失败及榜单完整性；保留原始证据。
-- [ ] 旧库迁移数量、来源、时间、金额、资格和样本对账。
+- [x] A 批真实旧库离线迁移数量、来源、时间、金额、资格及样本对账（未知字段继续标记、差异已解释；运行库最终对账仍归D批）。
 
 具体子版本、字段映射、实际测试证据、工时在模块开发时更新。
 
 ## 已确认设计：历史成员动态归档（ADR-024）
 
 永久历史资格不再直接等同永久深采。初始规则为当前 Top100 核心，退100仍在1000内30天观察，退1000后14天观察，超期归档；从未 Top100 不开放深采。归档只停主动详情/订单/仓位/跟单者请求，不删历史，不从榜单匹配排除。真实回归 Top1000 开启一次观察期、回归 Top100 恢复核心；连续在101–1000不能续期。记录每次入/退100和1000、首次/最近观察日期及批次，发持久幂等回归提醒；恢复时按原水位和预算补缺，缺失不可补则显式标记。排名缺口和无效批次不得触发离榜或归档计时；911Quant 独立规则。M01 需验证长期活跃池规模、来源预算、归档零深采、恢复幂等及跨进程重启。初始默认阈值已获用户确认，后续按实测调整；本节代码由 M01 实现，不在 M00 开发，不影响 M00 本机数据验收。
+
+## 2026-12-14 · V1 正式启动与集中交付计划
+
+基线 main e5c9ba839cb791ae0b290c77466a9c35bc6a870b，V0.7.0-dev，Issue #1 已关闭，main Actions 49284223905 completed/success。D1 用户本机实际主库 1078734848 bytes/schema 17、holdings 101085184 bytes/schema 0，两库 integrity/外键/独立恢复/SHA256 通过。1963 来源身份：177 Binance 历史 Top100 候选、14 911Quant 候选、1772 未确认（其中1有早期 Top100 行待专项复核）。这些均非运行授权，业务迁移尚未执行。M01 开发启动、计划已记录，尚无 V1 代码/测试/真实请求。旧 README、公共进度摘要的合并前表述交 00 总控协调。
+
+### 输入、输出及边界
+
+输入为已审计离线主库/holdings、旧配置及 guard 持久状态、来源原始响应、M00 domain/storage/scheduler/legacy、UTC 时钟和显式配置。输出为来源身份映射、原始证据/修订/采集批次、完整榜单发布、历史资格及独立活跃授权、进退/回归事件、持久通知、游标/任务回执/共享预算与质量对账。M03 消费可追溯证据并负责标准化、跨源身份治理、排名研究、仓位重建、资金盈亏加工；M01 不实现研究算法、前端或真实交易。实际 DDL 及字段字典随实现提交，schema 版本与 M00/M02 协调，不能改写已验收 migration 1 或私改公共语义。
+
+### 子版本与四批交付
+
+| 批次/版本 | 内容 | 退出门槛 |
+|---|---|---|
+| A V1.1 原始证据存储 | .1 旧 schema/字段分类盘点；.2 来源身份/稳定ID；.3 原始证据/修订/采集批次；.4 资格证据与待复核；.5 迁移回执/检查点；.6 schema/事务/幂等测试 | 可离线运行，独立新库，兼容 schema 1 |
+| A V1.2 实际迁移 | .1 主/holdings只读；.2 榜单/详情/订单/仓位/资金/跟单者；.3 雷达；.4 191候选复核；.5 唯一待核验Top100专项；.6 数据逐项对账；.7 中断/重复/回退/真实库验收 | 两真实库业务导入及对账；专项复核结果或明确未决处置获确认；不联网 |
+| B V1.3 动态准入 | .1 历史资格与活跃分离；.2 核心；.3 退100观察30天；.4 退1000观察14天；.5 归档；.6 回归/通知/补缺；.7 缺口与口径；.8 每请求准入 | ADR-024 状态机和固定时钟边界/重启测试 |
+| B V1.4 共享限流 | .1 来源/共享范围预算；.2 旧guard接管；.3 榜单预留/优先级；.4 间隔/滚动窗/记账；.5 限流/退避；.6 暂停/续跑/租约；.7 跨进程/崩溃；.8 旧新排他 | 任何外部请求（含探测）前共享记账及安全接管；未知阻断 |
+| B V1.5 Binance榜单 | .1 适配器/原始响应；.2 Top1000分页；.3 口径/排名/身份唯一；.4 原子发布；.5 Top100资格；.6 历史成员退榜/回归；.7 真实榜单验收 | 真实有效完整榜单、失败不发布、准入及预算正确 |
+| C V1.6 Binance深采 | .1 详情；.2 订单/修订；.3 仓位/修订；.4 资金/权益；.5 跟单者；.6 增量/补采；.7 动态任务；.8 Smart Money 能力核验 | 真实样本逐字段验证、归档和未授权零深采、缺口明确 |
+| C V1.7 911Quant | .1 名单；.2 事件；.3 历史/补缺；.4 详情/仓位/资金；.5 质量/新鲜度/修订；.6 独立活跃和预算；.7 双源并行 | 来源证据、历史资格、独立活动策略及限流真实验收 |
+| D V1.8 集成验收 | .1 双平台CI；.2 Windows本机；.3 双源真实样本；.4 长期资源；.5 断网/限流/强退/重启；.6 最终迁移对账；.7 新库备份恢复/预算对账；.8 M03交接/Issue关闭 | D2 原始采集完整性与失败恢复、M01 范围内 D3 准入及原始排名证据通过；不替代 M03 的完整 D3–D6 |
+
+每批集中 PR；A 分支 feature/m01-migration-v1.2；后续基于上一批已合并且验收的 main，避免碎片化。本文为计划，不预建小 Issue。每批记录文件数/增删行、commit、测试、真实结果和阻塞，Go test/vet/build/diff --check、双平台 CI 及真实数据分别验收。
+
+### A 批迁移对账及唯一待核验身份
+
+- 以 D1 离线稳定快照及 SHA256 为输入；必要时重新审计并记录变化，不硬编码历史统计作为预期当前行数。旧库 read-only/immutable/query_only、拒绝 sidecar，前后校验，不覆盖旧库。以快照摘要+逻辑库+表+旧键+修订追踪溯源；跨快照稳定业务键另行去重，不能因新 SHA 重复导入全部历史或覆盖不同修订。批次有界、原始证据与回执/水位同事务，失败可续跑。
+- 对每表完整分类：原始及来源证据/关联溯源迁入，派生数据保留旧库作对照、重算；控制数据不作为可执行旧任务直接恢复，未知/孤立/异常保留清单，禁止静默丢弃。无原始 JSON 时保留实际存储值并标记证据等级，不把 canonical 或旧 REAL 当精确源数据。
+- 逐表源行数=实际迁入/已存在同证据/隔离冲突/有依据不迁等互斥处置之和；集合键、修订和原始 payload 摘要双向核验，来源与时间覆盖、按币种/口径精确金额对账及抽样核验；不能只比较总数。零未解释差异；隔离项必须有证据和处置。
+- 177 Binance 候选逐批复核正式 90D/PNL/DESC Top1000 发布、成功状态、范围、原始 JSON、排名和来源身份；14 雷达候选核验成功 record→observation→response 链、实际来源身份、历史时间及原始数据。授予资格须有可追溯证据及可用时间；不因旧收藏/手动池、别名、深采记录或跨源关联直接授权。
+- 唯一待核验 Top100：从 MappingPlan 的 unverified 且 HistoricalRankRows>0 定位，追溯所有相关旧 run/榜单行、口径/分页/原始响应/排名计算/来源ID/发现时间、发布缺失原因；保存证据与复核报告，不能只凭未正式发布拒绝历史资格，亦不能凭单个 rank 数值直接授予。证据充分、历史规则符合时按可审计流程授予永久资格；否则保留 pending_review、禁深采，不删除、不强行判从未Top100。若确实无法补证，记录未决原因并取得用户确认才结束专项，不阻断其他无关离线导入。原始ID、报告、真实数据不提交Git。
+- 初次激活依据有效可比榜单/来源状态与可靠历史时间；仅候选/资格/旧最后一次采集不自动开启新观察期。未知状态暂禁主动深采（保守实施选择），不得伪造退出时间、补零或回填 available_at。
+- 备份恢复用新路径，旧库不覆盖；重复导入同证据不增加记录、不制造通知、不改变首次时间；中断后以已提交回执续跑，回退不回滚外部已用预算。
+
+### B 批 ADR-024 状态机、调度与榜单
+
+永久资格是历史事实；活跃授权另有状态、允许能力、证据、规则版本及到期。当前有效Top100核心；退100但仍Top1000观察30天；退1000观察14天，任一适用观察期限到期归档。有效回100恢复核心；已确认退出1000后真实回1000开启一次30天观察；持续101–1000不得续期。归档保留证据、资格、游标和历史榜单匹配，只禁止主动深采。无效/不完整/不可比/长期缺口不推断退榜或回归、不累计缺口时间；缺口阈值及有效观测累计口径在实测前以可配置保守策略明确，不擅自补时。重启/回放重复批次不生成新状态和通知，回归按旧水位补缺。只对曾Top100者追踪退100/退1000及回归调查，不对普通Top1000扩展深采或退出通知。911Quant 另用来源证据与可用性，具体降频/归档阈值待实测及确认；来源失败不等于退榜、空仓或不活跃。
+
+请求门禁：源身份/活动授权/允许能力（榜单发现例外）+有效租约及代次+全局共享预算原子核验；在实际外部请求前持久记账，任务预算仍独立，失败/超时/崩溃的未知消耗不退款。所有手动、自动、补采、恢复、探测、重试均经同一门禁。归档后不得发新页，已发页按真实证据记录且不推进未经确认水位，回归不能复用失效租约。共享预算按实际共享限制范围定义，不能仅按任务/进程/不同端点拆额度；独立来源也不代表共享上游可重复使用额度。旧 guard 实际参数/请求时间/窗口/锁/未决消耗/时钟核对，保留旧记录；8秒和500次滚动小时为旧内部值，非官方额度。未知时停止联网，直到证据明确或经确认保守等待完整窗口并确保无其他请求者；不得清锁或重置预算。备份恢复后另核对备份后实际请求；旧新排他须操作员停旧及可验证接管，不能宣称 V2 锁能约束不兼容旧进程。排行预留按完整分页和失败重试评估，不假设请求额度无限；P0榜单，P1新/当前Top100、有效回归和退榜观察、活跃雷达（独立预算），P2其余活跃观察，P3历史补采；归档不在主动队列。预留不足宁可暂停深采，页边界让出，记录延迟和饥饿；周期、并发、退避上限依据真实预算和实测确认。
+
+榜单发布需完整可比 scope、成功响应、唯一身份及排名、页边界、覆盖、原始JSON；重复或漂移导致无法证明完整则不发布、保留前一有效发布和缺口。不把 Top1000 规模不足、接口错误当离榜；若来源实际总人数少于1000，先定义明确口径及验证，不能擅自视为完整同口径。真实榜单及所有联网探测先通过 V1.4 安全接管门槛。
+
+### C/D 批真实验收
+
+- Binance 详情/订单/仓位/资金/跟单者，911Quant 名单/事件/历史/详情逐字段核对原始样本、时间、币种、数量单位、精度、null/零/不支持/缺失、重复、修订及分页。聚合订单不是逐笔成交，BUY/SELL 不等于 LONG/SHORT；来源失败不推断空仓。Smart Money 仅在核验能力后接入，不作为资格来源。
+- 未授权、未核验及归档身份主动深采外部调用计数必须为0，覆盖所有入口和跨进程/租约过期竞态。记录榜单周期、完成率、预留及实际请求次数、限流及恢复、各状态池规模和归档后请求数。所有请求与持久消耗对账；固定时钟模拟滚动边界，跨任务/进程、断网、429、超时、强退、停/续及备份恢复实测，不以重试成功掩盖缺口。
+- 计划建议连续72小时实测（至少覆盖实际多个榜单周期及共享窗口），记录 RSS/队列/SQLite/WAL/磁盘、延迟、任务积压/恢复、数据覆盖；持续30/14天的状态边界用注入时钟和真实证据回放验证，不冒充已实际观察30/14天。资源、周期、限额的具体门槛在真实基线测量后确认；无无界增长、无隐式丢失或超额请求。不以CI替代真实验收。
+- 最终报告逐项记录自动测试/真实数据/未决/失败及恢复；D2 与 M01 范围内 D3 完成、旧库迁移和唯一待核验项按约定处置、真实预算接管及新库恢复核验后，更新模块文档并由总控同步公共进度，再关闭 Issue #2。M03 后续标准化及研究验收独立。
+
+本轮仅启动计划：V1 尚无代码，未访问真实本机库或运行采集，未授予任何资格，未做测试。下一集中交付 A（V1.1–V1.2）。后续实现不能把以上设计视为已验收。
+
+## 2026-12-14 · A 批阶段交付：离线暂存及专项证据复核工具
+
+当前先实现独立 M01 暂存库，而非正式业务表：在新建 V2 schema 1 文件中使用独立 m01_archive_* 命名空间与本地 version=1、DDL SHA256，复用 M00 storage.Write、Check 和 legacy.inspect，不占用公共 migration 2，避免与 M02 并行冲突。公共 schema 版本分配和最终业务表仍待总控协调。禁止把暂存库直接用作运行采集数据库。未更改 M00 schema、其他模块及版本号。
+
+- legacy archive 接受已审计的 schema17 主库和 schema0 holdings，绑定两份离线快照 SHA256，拒绝 sidecar/外键违例/不同快照/旧库目的地。目标必须为新路径或同一对快照的已标记暂存库；失败初始化保留现场，不能覆盖或清库。所有旧写者和暂存库其他写者必须停止。
+- 按 M00 分类，原始证据与来源溯源逐行保存，未知表以 quarantine 保存；派生与系统控制只保留旧库及表级清单，不执行旧任务。holdings 已知研究缓存为派生数据，不当作原始交易。每行保存全部列及实际 SQLite 类型（整数文本、REAL IEEE 位、TEXT/BLOB base64、NULL），保留原始JSON字节和旧主键字段，不伪造十进制精度。无主键以同一不可变快照确定性行序定位，不当作跨快照业务ID。
+- 128行/8MiB 编码页事务；超限单行显式拒绝；每页写后逐行比对 payload/digest，冲突拒绝覆盖；再次运行同一快照从头扫描、跳过并核验已保存证据，按页事务继续，不是直接从持久游标 seek。两库逐表计数、候选逐项核验及完整性通过后才标记 complete；独立 archive-verify 重新读取来源并逐行核验。complete 仅代表暂存阶段，不是最终迁移验收。
+- 保存来源身份稳定哈希与 M00 候选原样、证据引用；未确认且有历史Top100行的身份输出 pending_review、相关 run/rank、口径、成功/发布状态、时间、原始JSON合法及 leadPortfolioId 匹配标记、请求证据。不存在真实库时不预设该身份结论；所有候选均非运行授权。真实资料及报告仅本机保存。
+- 固定样本测试覆盖双库、NULL/REAL/TEXT/BLOB、重复无主键行、派生及未知分类、候选、未确认历史证据、重复运行、未完成恢复、冲突及篡改、快照绑定、sidecar/原库拒绝。尚未执行 Go 1.25/SQLite 测试；当前环境 Go 1.23.2 且无法访问 GitHub/依赖网络，正式 CI 待核验。
+
+### 本机阶段验收（代码 CI 通过后执行）
+
+以已完成 D1 的两个实际离线快照为输入，替换示例路径。新路径至少预留足够空间容纳暂存库及 WAL；旧库/恢复副本均保留。运行过程中禁止其他程序写源或目标。报告包含真实身份及请求信息，禁止提交 Git 或完整发到聊天。
+
+```powershell
+$main = "data/legacy-snapshot-20261214/go_trade.db"
+$holdings = "$main.holdings.db"
+$stage = "data/m01-stage-20261214.db"
+New-Item -ItemType Directory -Force audit-output | Out-Null
+go run ./cmd/gotrade legacy archive $main $holdings $stage | Out-File -Encoding utf8 audit-output/m01-stage-import.json
+if ($LASTEXITCODE -ne 0) { throw "archive failed" }
+go run ./cmd/gotrade legacy archive-verify $main $holdings $stage | Out-File -Encoding utf8 audit-output/m01-stage-verify.json
+if ($LASTEXITCODE -ne 0) { throw "archive verify failed" }
+$r = Get-Content audit-output/m01-stage-verify.json -Raw | ConvertFrom-Json
+$r.Complete
+$r.CandidateCount
+$r.Tables | Select-Object Library,Disposition,Archived,@{n="Table";e={$_.Table.Name}},@{n="SourceRows";e={$_.Table.Rows}} | Format-Table
+$r.PendingReview | ForEach-Object { $_.Ranks | Select-Object RunID,Rank,Scope,SortType,SortOrder,RunStatus,StopReason,Published,RawJSONValid,RawIDMatches }
+```
+
+阶段未完成：正式 M01 业务 schema、字段语义及跨快照业务键去重、正式原始证据/修订/批次映射、按来源/时间/币种及金额口径独立核验、孤立关联对账、191候选最终证据复核、唯一待复核身份裁决、真实用户库执行和正式恢复验收。暂存逐字节验证不能替代上述验收。A 批仍未完成，不进入 B 批，不启动任何联网请求。
+
+## 2026-12-14 · A 批集中补齐：离线业务证据库、跨快照去重及历史资格核验
+
+上次 df492c3 的 [Push CI 49296304404](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49296304404) 已 completed/success；Linux/Windows Go 1.25.0 自动检查通过，未执行真实旧库。本次继续同一 PR #14；未收到公共 schema 版本分配，不修改 M00 migration 1 或 M02。新实现为可独立验收的 M01 离线业务证据库（独立 V2 schema 1 文件内本地 version=1 + DDL hash），不是可直接接管采集的运行库；最终公共 migration 注册及运行消费者仍待 00 协调。默认禁止联网，不改变项目版本号。
+
+### 实际表及映射
+
+| 对象 | 约束/用途 |
+|---|---|
+| m01_business_meta / m01_business_import | 本地 schema 版本/DDL校验、显式旧库 lineage、两快照SHA256、独立导入完成标记 |
+| m01_source_identity | (source,source_id)唯一；稳定ID与暂存候选同算法；旧跨源关联不传资格 |
+| m01_raw_evidence | 来源身份、dataset、record_key、原始payload字节、SHA256；相同逻辑键+原始内容防重；原始修订保留 |
+| m01_legacy_revision | lineage+逻辑库+表+旧PK的稳定row_key、全部类型化原始行的revision hash、来源、证据ID、字段及时间核验；available_at保持NULL |
+| m01_import_table / m01_import_row | 原表清单、每快照每行定位及外键；逐行回读对比，保留多个快照的来源证据 |
+| m01_historical_proof / m01_historical_eligibility | 每快照来源身份与复核证据；视图只读取完成导入中已核验历史事实的去重并集，不是运行授权 |
+
+- positions/position_revisions 以来源身份+position_id归于 position；order_observations/order_boundary_additions/order_fingerprints 以来源身份+fingerprint归于 order；radar_records 以来源身份+kind+record_key归于雷达记录。其他表按旧表和稳定PK溯源；canonical_json仅旧衍生证据，不创建伪原始响应。批次/分页/响应/身份关联等全部旧键及字段保留于类型化行；全局响应和无独立交易员身份的记录留在旧行证据层。未知表、无稳定PK及不符合映射的行隔离，不假设跨快照等价。跨快照去重仅适用于同一旧库 lineage；不同旧安装不得复用相同 lineage。每次仍需各自独立完成 archive/verify；旧数据不覆盖。
+- 榜单/详情/仓位/订单/跟单者/雷达指定数值字段，从原始 JSON 精确解析十进制（有限指数展开；不经过float64）；对照旧 TEXT/INTEGER 精确值、REAL 的 IEEE 位近似表示。结果标记 exact_match/mismatch/real_approx_match/real_mismatch/raw_only/legacy_only_unverified/derived_only_unverified/invalid_raw/invalid_legacy/missing；未确认原始值为NULL；原始 REAL 近似匹配不证明历史精度。币种/单位只取明确对应的原始字段，无证据不以USDT或quoteAsset默认补足。按来源/逻辑数据集/字段/单位/核验状态统计逐值对账；不把重复观察及修订加总成账户收益。
+- 时间逐字段解析明确的旧RFC3339时间和毫秒字段，另核验订单原始 orderTime/orderUpdateTime；记录 reported/missing/invalid 和时间覆盖最早/最晚，保留不同时间语义。observed_at 仅取已记录观察或首次发现时刻；不将事件/来源/采集时刻冒充历史 available_at。原始时间字节仍完整保留。
+- 历史资格：Binance 在旧已发布且满足90D/PNL/DESC、完整分页和成功状态基础上，逐批验证1000行唯一来源身份、连续排名、每行 raw leadPortfolioId 与来源键一致、请求JSON有效及UTC时间。911Quant 核验成功 run→response→observation→record、来源键、endpoint/scope、原始记录在实际响应中的直接字节证据和观察时间；没有直接来源ID的嵌套仓位不单独授权。复核结果 historical_verified / pending_review / not_confirmed；保留 M00 原候选原因/计数/引用及历史排名行数。historical_verified 还必须能关联本次导入的原始证据SHA256；完整导入后才纳入历史资格视图。尚未核验真实库，191候选不预设全部通过；唯一未核验Top100仍须使用 archive.PendingReview 的原批次证据专项审查，证据不足不授予、不丢弃。历史事实视图不包含当前活动状态或可执行任务，不能用于绕过 ADR-024。
+- 测试新增：两套同一 lineage 快照、重复导入和旧修订保留、不同lineage拒绝、暂存路径拒绝、原始金额/零/缺失/指数/REAL核验、历史可用时间不伪造、整批单行身份冲突拒绝、错误雷达响应拒绝、字段检查篡改检测、历史资格并集。测试代码已编写，当前工具环境 Go 1.23.2，GitHub/依赖下载网络不可用，不能声称新批本地或CI已通过。正式Go 1.25双平台CI以新提交实际Actions为准。
+
+### A 批本机联合验收
+
+先运行上一节 archive、archive-verify（同一快照已通过可复用原stage）。以下命令以新独立业务库为目的地，lineage为本次人工明确的同一旧库来源标识；以后该旧库的更新快照复用同一个lineage，但使用各自独立stage。不要用同名lineage合并独立安装。源/暂存/业务文件及所有其他写入者必须停止；保留旧库备份，预留暂存、业务证据、WAL和备份所需磁盘空间。不提交本地数据库、原始报告、来源ID或原始请求。
+
+```powershell
+$business = "data/m01-business-20261214.db"
+$lineage = "legacy-go-trade-main"
+go run ./cmd/gotrade legacy evidence-import $main $holdings $stage $business $lineage | Out-File -Encoding utf8 audit-output/m01-business-import.json
+if ($LASTEXITCODE -ne 0) { throw "evidence import failed" }
+go run ./cmd/gotrade legacy evidence-verify $main $holdings $stage $business $lineage | Out-File -Encoding utf8 audit-output/m01-business-verify.json
+if ($LASTEXITCODE -ne 0) { throw "evidence verify failed" }
+$b = Get-Content audit-output/m01-business-verify.json -Raw | ConvertFrom-Json
+$b | Select-Object Complete,TotalIdentities,TotalRawEvidence,TotalRevisions,TotalHistoricalEligible
+$b.ProofCounts
+$b.ProofReasons
+$b.IssueCounts
+$b.Tables | Format-Table
+$b.FieldChecks.PSObject.Properties | Select-Object Name,Value
+$b.TimeChecks.PSObject.Properties | Select-Object Name,Value
+$b.TimeCoverage.PSObject.Properties | Select-Object Name,Value
+# 再运行同样的 evidence-import 和 evidence-verify，核对总数不变。
+# 备份到未存在的文件，恢复到另一新路径；以 evidence-verify 核验恢复库。
+go run ./cmd/gotrade db backup $business data/m01-business-backup-20261214.db
+if ($LASTEXITCODE -ne 0) { throw "backup failed" }
+go run ./cmd/gotrade db restore data/m01-business-backup-20261214.db data/m01-business-restored-20261214.db
+if ($LASTEXITCODE -ne 0) { throw "restore failed" }
+go run ./cmd/gotrade legacy evidence-verify $main $holdings $stage data/m01-business-restored-20261214.db $lineage | Out-File -Encoding utf8 audit-output/m01-business-restored-verify.json
+if ($LASTEXITCODE -ne 0) { throw "restored verify failed" }
+```
+
+剩余门槛：新批CI、真实两库全部表映射与隔离项处置、按字段金额/时间/身份和旧关联逐项核验及解释差异、业务证据库真实重复导入/备份恢复、唯一待复核身份裁决（无法补证需用户确认）、公共运行schema接入协调。暂存与业务证据库都不代表采集已实现；不生成深采授权、不启动请求、不进入V1.3、不关闭Issue #2。
+
+## 2026-12-14 · A 批真实规模迁移性能整改（PR #14）
+
+c08c7d8 双平台 CI 49302525381 / 49302542080 success；Windows 本机七包测试通过。实际 1.08GB 旧主库和 101MB holdings 的离线暂存迁移输出 Archive PASS，暂存库 2,561,744,896 bytes。业务导入 15:21:16 起，17:04 尚未返回报告；业务库 5,292,101,632 bytes，WAL 9,801,512 bytes，最后写入 16:40:27，CPU 仍增加；用户随后停止进程并保留 db/WAL/SHM。性能门槛未通过，不等同于数据损坏或业务导入通过。见 Issue #2。
+
+本次兼容原有 archive/business DDL 与摘要（逐字核对未变），不删除数据，不修改 M00 公共 migration，不引入新的运行授权或网络请求：
+
+- 固定历史资格存在性查询从选择性最高的 source/source_id/raw_hash 索引进入，经 evidence_id 和 (row_key,revision,import_id) 索引关联，LIMIT 1；不再对每个资格反复统计三表全部匹配。原证据哈希和本次导入关联条件保持不变。SQLite 3.46.1 独立内存样本 EXPLAIN 已显示三个 SEARCH，实际 Go 驱动及真实库性能仍须 CI/本机验收。新增 20,000 行固定合成样本查询计划、缺失/跨批证明拒绝测试。
+- 暂存和业务行按原有受限页批量回读；回读仍逐行校验原始 bytes、digest、字段检查、时间检查、身份、修订、关联及 NULL；同页事务中先写后验，失败回滚。现有业务导入 receipt 的连续 ordinal 前缀视为已提交批次；不跳过内容核验，已有完整页只读核验，不再执行重复 INSERT/写事务；缺失后缀继续导入，断号/冲突拒绝。保留原先已通过的快照与候选核验，不凭库大小或行数宣布完成。新增部分 receipt 后缀恢复、gap 拒绝等测试。
+- 复用本次 archive 已审计的主库报告与候选映射，减少两次重复全库 Audit；完整性、外键、源 SHA256 前后校验、原始内容与业务回读均保留。没有实现无扫描直接完成：旧版未保存独立完整阶段标记，续跑仍需读取旧快照和暂存/业务证据。
+- CLI archive/evidence-import/evidence-verify 新增 stderr 阶段、表名、行数、百分比、速度及阶段耗时，每约15秒输出心跳；stdout 仍仅最终 JSON，心跳表示程序存活，不代表行数持续变化。完整性检查等无已知总数阶段显示耗时，不虚构百分比。Ctrl+C 通过原上下文取消，保留已有事务。
+- 当前不改旧版大库的存储编码及重复载荷，不执行 VACUUM/清理、不做原地破坏性迁移。磁盘放大整改及更大真实规模性能评估仍待本机结果后统一设计，不能把本次兼容续跑视为磁盘已优化。新增代码尚需当前提交 CI 与真实库验证；PR #14 保持 draft，不进入 B 批。
+
+### 原路径恢复（仅在最新 CI 通过、旧迁移进程停止后）
+
+无需重复执行 archive 或删除任何数据文件。原 D1 旧快照保持不变；不要手动删除 SQLite WAL/SHM，不要并发访问写入。仅重新运行 evidence-import（识别现有 receipt），JSON 输出到原报告的新临时文件名；退出码成功后再执行 evidence-verify。下面仍使用原 lineage 和业务路径。
+
+```powershell
+cd D:\Projects\go_trade_v2
+git switch feature/m01-migration-v1.2
+git pull --ff-only
+$main = "data/legacy-snapshot-20261214/go_trade.db"
+$holdings = "$main.holdings.db"
+$stage = "data/m01-stage-20261214.db"
+$business = "data/m01-business-20261214.db"
+$lineage = "legacy-go-trade-main"
+go run ./cmd/gotrade legacy evidence-import $main $holdings $stage $business $lineage |
+    Out-File -Encoding utf8 audit-output/m01-business-resume.json
+if ($LASTEXITCODE -ne 0) { throw "evidence resume failed" }
+$b = Get-Content audit-output/m01-business-resume.json -Raw | ConvertFrom-Json
+$b | Select-Object Complete,TotalIdentities,TotalRawEvidence,TotalRevisions,TotalHistoricalEligible
+$b.ProofCounts
+$b.IssueCounts
+```
+
+独立 evidence-verify、资格待复核、差异处置、重复导入和恢复仍需继续验收，当前真实业务库未验收通过。
+
+## 2026-12-15 · A 批真实库差异整改、紧凑证据库与最终验收工具
+
+真实恢复证据（4905f44，Issue #2 记录）：00:01:33–00:39:05 共37m32s，191条资格关联同秒完成；Complete=true，来源1963，原始证据476640，行/修订1530237，历史资格191（Binance 177、911Quant 14），未确认1771、待复核1。旧主/holdings保持不变。唯一已见隔离原因 missing_original_payload=448332，全部为 radar_observations。旧仓库1205fb3的006_radar.sql证实该表只有response_id,row_number,record_id及两端外键，本来不含raw_json；此为 V2 分类错误，不是旧证据缺失。
+
+本批在同一PR #14集中修复，保持公共schema 1及M00迁移不变，新增 M01 私有业务格式2（原DDL字符串不变，元数据版本区分编码及映射）。
+
+- 原格式1可继续按历史语义打开、核验，不悄悄修改旧证据或旧隔离键；新建业务库使用格式2。新增 evidence-compact <existing-v1-db> <compact-v2-db> <lineage>，针对真实已完成、单一快照的格式1业务库，读取原receipt/manifest/身份/资格/原始记录，逐页重新计算旧映射、完整核验旧记录与证据，并生成格式2新路径。两库不能相同，源为无sidecar的只读不可变文件，前后SHA一致。支持同一转换目标中断后按连续receipt前缀核验续跑；其他import或格式拒绝，非单一快照拒绝。新库目标事务先写后验；核验失败不置complete。保留旧库回退，不覆盖或自动删除；不是再次从旧项目全量导入，但必须读取现有业务记录并重编码。转换完成只代表既有业务库转换通过，另行 evidence-verify 与真正旧源/暂存逐字节对账。
+- 识别主库 radar_observations 的精确复合PK(response_id,row_number)、正数response/record ID及非负row_number；关系证据标记relation，无伪造JSON，不生成额外原始证据。恢复基于旧PK的稳定键并保留原typed row revision digest。两端ID、关系行、原始载荷有效性、缺失/坏父项及引用覆盖核验；关系异常阻断完成。报告 CorrectedRadarLinks、RadarLinks、原/新记录和证据总数；不能仅凭448332计数解除隔离。旧库与新库均完整保留，但新库中每条receipt/修订不重复计数。关联检查为引用存在与父载荷有效性；不宣称每条历史事件已证明原响应逐字成员资格，独立历史资格证据仍按原严格规则。
+- 格式2采用有界DEFLATE无损编码，仅缩小时使用；原始证据SHA与typed row revision仍针对原始字节。对带evidence_id且含相同原始证据字节的typed row，可移除其中一个精确base64 token，保存偏移及剩余载荷，从原始证据恢复原字节后逐行比对；不改其它字段、NULL、REAL位、原始JSON。字段/时间检查也在缩小时压缩。保留旧文件供回滚，实际磁盘收益以 PreviousBytes/CompactBytes 实测，不声称压缩率；转换期间需预留新库及WAL空间，验收前不得清理原库/暂存。未实现跨不同逻辑证据ID的全局blob共享。
+- 独立核验先完成旧两库审计、暂存manifest/候选/外键/完整性核验，再一次源行扫描同时对照暂存页与业务页，避免重复扫描源行；业务库完整性及FK检查仍完整执行。雷达历史证明查询每个响应只向Go传输一次raw payload，顺序及证据判定不变。进度不再为checked阶段重置起始时钟；小于1秒显示rate n/a。实际性能待复验。
+- 新增 Reconciliation：互斥源行处置、未解释差异行数、全部指定数字字段状态/币种单位状态、UTC时间覆盖及同语义原始/旧时间比较、最多各200条金额/时间差异样本（旧REAL样本为IEEE位文本）。对详情、仓位、跟单者、雷达增加已知旧时间字段比较；未知时区或单位不推定。FieldChecks/TimeChecks/TimeCoverage 仍为全量分组统计，不把重复快照累计为资金收益。SourceAndStageChecked与TargetIntegrityChecked区分转换及独立验收。
+- 新增 pending-review <main-db> <staging-db>，使用暂存候选定位专项身份、比对原始快照SHA及旧复核内容，再查询相关run/口径/分页/报告规模/实际行数/唯一排名/原始ID匹配/原始摘要。输出仅本机；保留 pending_review_no_authorization，人工评估是否能补足证据，不自动授予、不丢弃。旧版唯一未核验身份的最终结论仍未知。
+- 新增合成测试：格式1错误隔离转换、源文件SHA不变、格式2独立源/暂存核验、重复转换记录数不变、孤儿关系拒绝、原始证据字节压缩及引用回读、专项证据查询、进度统计；旧跨快照及篡改回归保留。新提交CI与真实转换、独立核验、备份恢复待实际执行，不预设通过。真实数据报告不得提交Git。
+
+### 本机验收（最新 CI 通过后）
+
+必须停旧及新库写入者。现有完成的格式1库无需重跑archive或evidence-import。若SQLite sidecar仍存在，先正常关闭所有连接并使用受支持的数据库管理流程，严禁手删。新目标路径供非覆盖转换及安全回退；保留原5.29GB库。以下输出报告仅本机。
+
+```powershell
+$main = "data/legacy-snapshot-20261214/go_trade.db"
+$holdings = "$main.holdings.db"
+$stage = "data/m01-stage-20261214.db"
+$old = "data/m01-business-20261214.db"
+$compact = "data/m01-business-compact-20261215.db"
+$lineage = "legacy-go-trade-main"
+go run ./cmd/gotrade legacy evidence-compact $old $compact $lineage | Out-File -Encoding utf8 audit-output/m01-compact.json
+if ($LASTEXITCODE -ne 0) { throw "compact failed" }
+go run ./cmd/gotrade legacy pending-review $main $stage | Out-File -Encoding utf8 audit-output/m01-pending-review.json
+if ($LASTEXITCODE -ne 0) { throw "pending review failed" }
+go run ./cmd/gotrade legacy evidence-verify $main $holdings $stage $compact $lineage | Out-File -Encoding utf8 audit-output/m01-compact-verify.json
+if ($LASTEXITCODE -ne 0) { throw "independent verify failed" }
+$c = Get-Content audit-output/m01-compact.json -Raw | ConvertFrom-Json
+$c | Select-Object Complete,FormatVersion,PreviousBytes,CompactBytes,CorrectedRadarLinks,TotalIdentities,TotalRawEvidence,TotalRevisions,TotalHistoricalEligible
+$c.RadarLinks
+$c.IssueCounts
+$v = Get-Content audit-output/m01-compact-verify.json -Raw | ConvertFrom-Json
+$v | Select-Object Complete,SourceAndStageChecked,TargetIntegrityChecked
+$v.Reconciliation | Select-Object SourceRows,Mapped,Quarantined,RetainedOldOnly,Unaccounted,AmountStates,TimeStates,TimeComparisons,UnitComparisons,UnknownUnits
+$v.ProofCounts
+```
+
+实际同一快照预期对账1963/476640/1530237/191不变，448332关系行全部核验、错误隔离0（若存在真实差异必须保留并解释，不能硬编码）。专项报告先保留pending，需用户确认处置；独立对账及备份恢复须实际通过；公共运行schema接入仍由00协调，未进入B批。
+
+## 2026-12-16 · A 批 V1.1–V1.2 本机离线验收收尾（PR #14）
+
+验收代码 f272dba26d4fbf0aa25440cb1ddefeaf976f3afe；[Push CI](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49552244545) 与 [PR CI](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49552253327) 均 completed/success。用户 Windows 本机在该代码版本完成 test/vet/build 后执行真实库验收，以下仅保存汇总；真实数据库、原始报告、来源ID及响应不得提交。
+
+| 验收项 | 实际结果 |
+|---|---|
+| 紧凑格式2转换 | Complete=true；耗时1h16m16s；业务库 5,292,384,256 → 2,985,807,872 bytes，缩小43.58% |
+| 旧源/暂存/业务独立对账 | 20m33s；Complete=true、SourceAndStageChecked=true、TargetIntegrityChecked=true |
+| 源记录互斥处置 | 1,740,505 = 1,530,237 已映射 + 210,268 按设计留旧；隔离0、未交代0 |
+| 来源身份 / 原始证据 / 修订 | 1,963 / 476,640 / 1,530,237 |
+| 历史资格 | historical_verified 191（Binance 177、911Quant 14）；not_confirmed 1,771；pending_review 1 |
+| 雷达关系 | 448,332/448,332 verified；无效观察、缺失/无效响应或记录均0；引用覆盖15,255个响应、289,662条记录 |
+| 时间及单位 | 已知同语义可比较时间差异0；缺失/不可比不推定；625,505项应有单位而未知，继续标未知 |
+| 金额差异 | 3项 estimatedPnl 的 real_mismatch，经针对准确修订的只读原始归档查询，均为 JSON -0.0（IEEE 754 8000000000000000）与旧 REAL +0.0（位0）；经济数值无差异，原始字节与位表示保留，机器报告仍保留3项位差异，不改历史证据 |
+| 重复导入及离线恢复流程 | 2026-12-16 02:41:01 用户运行恢复副本重复导入脚本输出 Repeat Import PASS、Complete=true；四项总数及191资格与基准一致，雷达关系全量通过，脚本隔离/未交代计数检查没有失败 |
+
+唯一待复核身份：两次历史90D PNL降序任务都成功并记录第54名，均只取2页共60条，60个唯一身份/排名且原始ID匹配，无完整发布；两次原始载荷摘要相同，不把重复证据当两个独立完整榜单。用户明确确认不纳入本轮永久资格认证，不再作为A批阻塞项。保留原始记录及 pending_review/no_authorization，不删、不伪造从未Top100状态；后续若出现满足规则的证据再认定。获准结束本轮专项，不视为人工授权或改变 ADR-006/024。
+
+恢复流程使用停写无sidecar的独立文件 legacy backup、恢复新路径文件及源/备份/恢复 SHA256 比较，再在恢复副本运行 evidence-import；用户提供的是脚本尾部 Repeat Import PASS，前置 Backup PASS/Restore SHA256 PASS 两行未单独附出，按连续脚本的退出检查判断前置步骤完成，不声称直接看到各SHA值。原先已验收业务库未作为重复导入写入目的地。该流程不等同于公共 db backup/db restore 在线大库实测；实际存储预算和运行库备份/恢复仍需D批验证。保留旧源、暂存、格式1、格式2和备份；不自动删除、不切换运行库。
+
+结论：A 批离线数据迁移、独立对账、差异解释、资格专项处置和恢复副本幂等本机验收达成；未启用远程请求或任何活跃深采授权。B 批 V1.3–V1.5 下一步为 ADR-024 动态准入、共享预算/旧guard接管、完整榜单；先完成本 PR 文档收尾CI/评审及合并，以合并后的 main 为基线。M01 私有格式2与公共运行schema、版本分配对接由 00 总控协调；不能把已验收离线证据库直接接管运行。Issue #2 为全模块 Epic，继续开放至D批正式验收。

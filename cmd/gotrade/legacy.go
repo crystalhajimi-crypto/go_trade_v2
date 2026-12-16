@@ -12,8 +12,17 @@ import (
 
 func runLegacy(parent context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-help" || args[0] == "--help" {
-		fmt.Fprintln(stdout, "legacy audit|map <offline-db>; legacy backup|verify <offline-db> <backup-db>")
+		fmt.Fprintln(stdout, "legacy audit|map <offline-db>; legacy backup|verify <offline-db> <backup-db>; legacy archive|archive-verify <main-db> <holdings-db> <staging-db>; legacy evidence-import|evidence-verify <main-db> <holdings-db> <staging-db> <business-db> <lineage>; legacy evidence-compact <existing-v1-db> <compact-v2-db> <lineage>; legacy pending-review <main-db> <staging-db>")
 		return 0
+	}
+	if args[0] == "archive" || args[0] == "archive-verify" {
+		return runArchive(parent, args, stdout, stderr)
+	}
+	if args[0] == "evidence-import" || args[0] == "evidence-verify" {
+		return runBusiness(parent, args, stdout, stderr)
+	}
+	if args[0] == "evidence-compact" || args[0] == "pending-review" {
+		return runEvidenceReview(parent, args, stdout, stderr)
 	}
 	want := 2
 	switch args[0] {
