@@ -236,7 +236,12 @@ VALUES(?,?,?,?,?,?,?)`, p.Source, p.SourceID, item.StableID, p.State, "legacy:"+
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, clock: clock, path: abs, instance: instance, policy: policy}, nil
+	s := &Store{db: db, clock: clock, path: abs, instance: instance, policy: policy}
+	if err := s.upgradeDeep(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 func Open(ctx context.Context, path string, clock domain.Clock) (*Store, error) {
@@ -261,7 +266,7 @@ func Open(ctx context.Context, path string, clock domain.Clock) (*Store, error) 
 	var marker string
 	probeErr := probe.QueryRowContext(ctx, "SELECT ddl_hash FROM m01_runtime_meta WHERE id=1").Scan(&marker)
 	closeErr := probe.Close()
-	if probeErr != nil || closeErr != nil || marker != digest([]byte(runtimeDDL)) {
+	if probeErr != nil || closeErr != nil || (marker != digest([]byte(runtimeDDL)) && marker != runtimeV2Hash()) {
 		return nil, fmt.Errorf("not an M01 runtime database")
 	}
 	db, err := storage.Open(ctx, abs)
@@ -276,7 +281,7 @@ func Open(ctx context.Context, path string, clock domain.Clock) (*Store, error) 
 		if err := c.QueryRowContext(ctx, "SELECT version,ddl_hash,instance,policy FROM m01_runtime_meta WHERE id=1").Scan(&version, &ddl, &s.instance, &raw); err != nil {
 			return err
 		}
-		if version != 1 || ddl != digest([]byte(runtimeDDL)) || !validID(s.instance) {
+		if !((version == 1 && ddl == digest([]byte(runtimeDDL))) || (version == 2 && ddl == runtimeV2Hash())) || !validID(s.instance) {
 			return fmt.Errorf("unsupported M01 runtime format")
 		}
 		if err := json.Unmarshal(raw, &s.policy); err != nil {
@@ -285,6 +290,10 @@ func Open(ctx context.Context, path string, clock domain.Clock) (*Store, error) 
 		return s.policy.validate()
 	})
 	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.upgradeDeep(ctx); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -314,12 +323,14 @@ type Status struct {
 	RankingUsedLastHour int
 	Jobs                []Job
 	Schedule            *Schedule
+	RuntimeVersion      int
+	RadarActive         int
 }
 
 func (s *Store) Status(ctx context.Context) (Status, error) {
 	out := Status{Qualifications: map[string]int{}, EffectiveActivities: map[string]int{}}
 	err := s.db.Query(ctx, func(c *sql.Conn) error {
-		if err := c.QueryRowContext(ctx, "SELECT seed_hash FROM m01_runtime_meta").Scan(&out.SeedHash); err != nil {
+		if err := c.QueryRowContext(ctx, "SELECT seed_hash,version FROM m01_runtime_meta").Scan(&out.SeedHash, &out.RuntimeVersion); err != nil {
 			return err
 		}
 		var healthy bool
@@ -356,6 +367,20 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 		rows.Close()
 		if err != nil {
 			return err
+		}
+		var radarHealthy bool
+		var radarAt *int64
+		if err := c.QueryRowContext(ctx, "SELECT healthy,observed_ms FROM m01_radar_status WHERE id=1").Scan(&radarHealthy, &radarAt); err != nil {
+			return err
+		}
+		if radarHealthy && radarFresh(radarAt, now) {
+			if err := c.QueryRowContext(ctx, `SELECT count(*) FROM m01_radar_activity a JOIN m01_radar_status s ON s.request_id=a.request_id JOIN m01_member m ON m.source='911quant' AND m.source_id=a.source_id WHERE a.present=1 AND m.qualification='historical_verified'`).Scan(&out.RadarActive); err != nil {
+				return err
+			}
+			if out.RadarActive > 0 {
+				out.EffectiveActivities["unknown"] -= out.RadarActive
+				out.EffectiveActivities["core"] += out.RadarActive
+			}
 		}
 		g, err := readGuard(ctx, c)
 		if err == nil {

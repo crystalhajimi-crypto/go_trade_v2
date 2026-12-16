@@ -59,6 +59,19 @@ func lockPath(root string) string {
 	return filepath.Join(root, "data", "collection_guard.lock")
 }
 
+func sourceStatePath(root, source string) string {
+	if source == Radar {
+		return filepath.Join(root, "data", "collection_guard_911quant.json")
+	}
+	return statePath(root)
+}
+func sourceLockPath(root, source string) string {
+	if source == Radar {
+		return filepath.Join(root, "data", "collection_guard_911quant.lock")
+	}
+	return lockPath(root)
+}
+
 func readRegular(path string, maxBytes int64) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -104,6 +117,10 @@ func guardObject(raw []byte, depth int) error {
 }
 
 func parseOldGuard(configRaw, stateRaw []byte, now int64) (guardConfig, int, oldGuard, error) {
+	return parseSourceGuard(configRaw, stateRaw, now, Binance)
+}
+
+func parseSourceGuard(configRaw, stateRaw []byte, now int64, source string) (guardConfig, int, oldGuard, error) {
 	var cfg oldConfig
 	var st oldGuard
 	if err := guardObject(configRaw, 0); err != nil {
@@ -118,15 +135,23 @@ func parseOldGuard(configRaw, stateRaw []byte, now int64) (guardConfig, int, old
 	if cfg.Binance != nil {
 		c = *cfg.Binance
 	}
+	family := "binance"
+	if source == Radar {
+		if cfg.Radar == nil {
+			return c, 0, st, fmt.Errorf("explicit 911quant guard config required")
+		}
+		c = *cfg.Radar
+		family = Radar
+	}
 	if c.IntervalSeconds < 5 || c.IntervalSeconds > 3600 || c.HourlyLimit < 1 || c.HourlyLimit > 500 {
-		return c, 0, st, fmt.Errorf("unknown/invalid legacy Binance guard settings")
+		return c, 0, st, fmt.Errorf("unknown/invalid legacy source guard settings")
 	}
 	endpointLimit := c.HourlyLimit
-	for name, limit := range cfg.Endpoints["binance"] {
+	for name, limit := range cfg.Endpoints[family] {
 		if name == "" || limit < 1 || limit > 500 {
 			return c, 0, st, fmt.Errorf("invalid legacy endpoint budget")
 		}
-		if name == Ranking {
+		if name == Ranking && source == Binance {
 			endpointLimit = min(endpointLimit, limit)
 		}
 	}
@@ -206,6 +231,14 @@ func writeSynced(path string, raw []byte) error {
 // legacy guard rejects it instead of deleting it. Never remove a preexisting
 // old lock or claim compatibility with arbitrary old versions.
 func (s *Store) Takeover(ctx context.Context, root string, oldStopped bool) error {
+	return s.TakeoverSource(ctx, root, Binance, oldStopped)
+}
+
+func (s *Store) TakeoverSource(ctx context.Context, root, source string, oldStopped bool) error {
+	if source != Binance && source != Radar {
+		return fmt.Errorf("unknown source")
+	}
+
 	if !oldStopped {
 		return fmt.Errorf("%w: explicitly confirm all old writers stopped", ErrBlocked)
 	}
@@ -220,7 +253,7 @@ func (s *Store) Takeover(ctx context.Context, root string, oldStopped bool) erro
 	// Check availability before creating the permanent exclusion marker.
 	var existing int
 	if err := s.db.Query(ctx, func(c *sql.Conn) error {
-		return c.QueryRowContext(ctx, "SELECT count(*) FROM m01_guard WHERE source=?", Binance).Scan(&existing)
+		return c.QueryRowContext(ctx, "SELECT count(*) FROM m01_guard WHERE source=?", source).Scan(&existing)
 	}); err != nil {
 		return err
 	}
@@ -231,14 +264,14 @@ func (s *Store) Takeover(ctx context.Context, root string, oldStopped bool) erro
 	if err != nil {
 		return err
 	}
-	oldRaw, err := readRegular(statePath(abs), maxGuardBytes)
+	oldRaw, err := readRegular(sourceStatePath(abs, source), maxGuardBytes)
 	if err != nil {
 		return err
 	}
-	if _, _, _, err := parseOldGuard(cfgRaw, oldRaw, s.clock.Now().UnixMilli()); err != nil {
+	if _, _, _, err := parseSourceGuard(cfgRaw, oldRaw, s.clock.Now().UnixMilli(), source); err != nil {
 		return err
 	}
-	lock := lockPath(abs)
+	lock := sourceLockPath(abs, source)
 	if err := os.Mkdir(lock, 0700); err != nil {
 		return fmt.Errorf("%w: old guard sentinel exists or cannot be acquired: %v", ErrBlocked, err)
 	}
@@ -254,7 +287,7 @@ func (s *Store) Takeover(ctx context.Context, root string, oldStopped bool) erro
 	if err != nil {
 		return err
 	}
-	old2, err := readRegular(statePath(abs), maxGuardBytes)
+	old2, err := readRegular(sourceStatePath(abs, source), maxGuardBytes)
 	if err != nil {
 		return err
 	}
@@ -262,7 +295,7 @@ func (s *Store) Takeover(ctx context.Context, root string, oldStopped bool) erro
 		return fmt.Errorf("%w: old guard changed during takeover; preserve sentinel for review", ErrBlocked)
 	}
 	now := s.clock.Now().UnixMilli()
-	cfg, endpoint, old, err := parseOldGuard(cfg2, old2, now)
+	cfg, endpoint, old, err := parseSourceGuard(cfg2, old2, now, source)
 	if err != nil {
 		return err
 	}
@@ -285,18 +318,25 @@ func (s *Store) Takeover(ctx context.Context, root string, oldStopped bool) erro
 		if len(old.Requests) == 0 {
 			ready += hourMS
 		}
+		reserve := 0
+		if source == Binance {
+			reserve = min(cfg.HourlyLimit, Pages+6)
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO m01_guard
 (source,root,state_hash,config_hash,legacy_state,legacy_config,min_interval_ms,hourly_limit,endpoint_limit,
 ranking_reserve,ready_ms,last_clock_ms,block_until_ms,blocked,failures,seal)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, Binance, abs, digest(old2), digest(cfg2), old2, cfg2,
-			int64(cfg.IntervalSeconds)*1000, cfg.HourlyLimit, endpoint, min(cfg.HourlyLimit, Pages+6),
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, source, abs, digest(old2), digest(cfg2), old2, cfg2,
+			int64(cfg.IntervalSeconds)*1000, cfg.HourlyLimit, endpoint, reserve,
 			ready, now, blockUntil, blocked, old.Failures, seal)
 		if err != nil {
 			return err
 		}
 		for i, at := range old.Requests {
 			id := fmt.Sprintf("legacy:%06d:%d", i, at)
-			if _, err := tx.ExecContext(ctx, "INSERT INTO m01_request(id,source,endpoint,at_ms,outcome) VALUES(?,?,?,?,'legacy')", id, Binance, "legacy", at); err != nil {
+			if source == Radar {
+				id = "radar:" + id
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO m01_request(id,source,endpoint,at_ms,outcome) VALUES(?,?,?,?,'legacy')", id, source, "legacy", at); err != nil {
 				return err
 			}
 		}
@@ -305,7 +345,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, Binance, abs, digest(old2), digest(cfg
 }
 
 func (s *Store) verifyHandoff(g guard) error {
-	lock := lockPath(g.root)
+	lock := sourceLockPath(g.root, g.source)
 	info, err := os.Lstat(lock)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%w: exclusion marker missing", ErrBlocked)
@@ -338,7 +378,7 @@ func (s *Store) verifyHandoff(g guard) error {
 	if err != nil || digest(cfg) != g.configHash {
 		return fmt.Errorf("%w: old config changed", ErrBlocked)
 	}
-	state, err := readRegular(statePath(g.root), maxGuardBytes)
+	state, err := readRegular(sourceStatePath(g.root, g.source), maxGuardBytes)
 	if err != nil || digest(state) != g.stateHash {
 		return fmt.Errorf("%w: old state changed", ErrBlocked)
 	}
@@ -352,7 +392,7 @@ func (s *Store) publishSeal(g guard, next string) error {
 	if err := s.verifyHandoff(g); err != nil {
 		return err
 	}
-	dir := lockPath(g.root)
+	dir := sourceLockPath(g.root, g.source)
 	p := filepath.Join(dir, "seal-pending-"+next)
 	if err := writeSynced(p, []byte(next)); err != nil {
 		return err
@@ -367,33 +407,57 @@ func (s *Store) publishSeal(g guard, next string) error {
 // GuardInspection exposes only summary data. It does not acquire a lock,
 // initialize state, authorize a request or expose raw request timestamps.
 type GuardInspection struct {
-	IntervalSeconds    int
-	HourlyLimit        int
-	RankingHourlyLimit int
-	RecordedRequests   int
-	RecentRequests     int
-	Failures           int
-	BlockUntilMS       int64
-	IndefiniteBlock    bool
-	SentinelExists     bool
-	EmptyHistoryWait   bool
+	Source               string
+	EndpointHourlyLimits map[string]int
+	IntervalSeconds      int
+	HourlyLimit          int
+	RankingHourlyLimit   int
+	RecordedRequests     int
+	RecentRequests       int
+	Failures             int
+	BlockUntilMS         int64
+	IndefiniteBlock      bool
+	SentinelExists       bool
+	EmptyHistoryWait     bool
 }
 
 func InspectGuard(root string, now int64) (GuardInspection, error) {
+	return InspectSourceGuard(root, Binance, now)
+}
+
+func InspectSourceGuard(root, source string, now int64) (GuardInspection, error) {
 	var out GuardInspection
+	if source != Binance && source != Radar {
+		return out, fmt.Errorf("unknown source")
+	}
 	rawConfig, err := readRegular(configPath(root), maxGuardBytes)
 	if err != nil {
 		return out, err
 	}
-	rawState, err := readRegular(statePath(root), maxGuardBytes)
+	rawState, err := readRegular(sourceStatePath(root, source), maxGuardBytes)
 	if err != nil {
 		return out, err
 	}
-	c, endpoint, old, err := parseOldGuard(rawConfig, rawState, now)
+	c, endpoint, old, err := parseSourceGuard(rawConfig, rawState, now, source)
 	if err != nil {
 		return out, err
 	}
-	out.IntervalSeconds, out.HourlyLimit, out.RankingHourlyLimit = c.IntervalSeconds, c.HourlyLimit, endpoint
+	out.Source = source
+	out.IntervalSeconds, out.HourlyLimit = c.IntervalSeconds, c.HourlyLimit
+	var config oldConfig
+	if err := json.Unmarshal(rawConfig, &config); err != nil {
+		return out, err
+	}
+	family := "binance"
+	if source == Radar {
+		family = Radar
+	} else {
+		out.RankingHourlyLimit = endpoint
+	}
+	out.EndpointHourlyLimits = map[string]int{}
+	for name, limit := range config.Endpoints[family] {
+		out.EndpointHourlyLimits[name] = min(c.HourlyLimit, limit)
+	}
 	out.RecordedRequests, out.Failures, out.BlockUntilMS = len(old.Requests), old.Failures, old.BlockUntil
 	out.IndefiniteBlock = old.BlockReason != "" && old.BlockUntil == 0
 	out.EmptyHistoryWait = len(old.Requests) == 0
@@ -402,7 +466,7 @@ func InspectGuard(root string, now int64) (GuardInspection, error) {
 			out.RecentRequests++
 		}
 	}
-	if _, err := os.Lstat(lockPath(root)); err == nil {
+	if _, err := os.Lstat(sourceLockPath(root, source)); err == nil {
 		out.SentinelExists = true
 	} else if !os.IsNotExist(err) {
 		return out, err

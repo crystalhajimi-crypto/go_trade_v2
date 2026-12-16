@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 )
 
 type guard struct {
+	source         string
+	config         []byte
 	root           string
 	stateHash      string
 	configHash     string
@@ -27,15 +30,46 @@ type guard struct {
 }
 
 func readGuard(ctx context.Context, q queryer) (guard, error) {
-	var g guard
+	return readSourceGuard(ctx, q, Binance)
+}
+
+func readSourceGuard(ctx context.Context, q queryer, source string) (guard, error) {
+	g := guard{source: source}
+	reserve := 0
 	err := q.QueryRowContext(ctx, `SELECT root,state_hash,config_hash,min_interval_ms,hourly_limit,endpoint_limit,
-ranking_reserve,ready_ms,last_clock_ms,block_until_ms,blocked,failures,seal FROM m01_guard WHERE source=?`, Binance).Scan(
+ranking_reserve,ready_ms,last_clock_ms,block_until_ms,blocked,failures,seal,legacy_config FROM m01_guard WHERE source=?`, source).Scan(
 		&g.root, &g.stateHash, &g.configHash, &g.interval, &g.limit, &g.endpointLimit, &g.rankingReserve,
-		&g.ready, &g.lastClock, &g.blockUntil, &g.blocked, &g.failures, &g.seal)
+		&g.ready, &g.lastClock, &g.blockUntil, &g.blocked, &g.failures, &g.seal, &g.config)
+	if source == Binance {
+		reserve = min(g.limit, jobBudget)
+	}
 	if err == nil && (g.interval < 5000 || g.interval > hourMS || g.limit < 1 || g.limit > 500 ||
-		g.endpointLimit < 1 || g.endpointLimit > g.limit || g.rankingReserve != min(g.limit, jobBudget) ||
-		g.ready < 0 || g.lastClock < 0 || g.blockUntil < 0 || g.failures < 0 || len(g.seal) != 48) {
+		g.endpointLimit < 1 || g.endpointLimit > g.limit || g.rankingReserve != reserve ||
+		digest(g.config) != g.configHash || g.ready < 0 || g.lastClock < 0 || g.blockUntil < 0 || g.failures < 0 || len(g.seal) != 48) {
 		return g, fmt.Errorf("%w: invalid stored guard settings", ErrBlocked)
+	}
+	if err == nil {
+		var cfg oldConfig
+		if err := json.Unmarshal(g.config, &cfg); err != nil {
+			return g, err
+		}
+		c := cfg.guardConfig
+		if cfg.Binance != nil {
+			c = *cfg.Binance
+		}
+		endpoint := c.HourlyLimit
+		if source == Radar {
+			if cfg.Radar == nil {
+				return g, ErrBlocked
+			}
+			c = *cfg.Radar
+			endpoint = c.HourlyLimit
+		} else if n, ok := cfg.Endpoints["binance"][Ranking]; ok {
+			endpoint = min(endpoint, n)
+		}
+		if g.interval != int64(c.IntervalSeconds)*1000 || g.limit != c.HourlyLimit || g.endpointLimit != endpoint {
+			return g, fmt.Errorf("%w: guard config mismatch", ErrBlocked)
+		}
 	}
 	return g, err
 }
@@ -63,7 +97,7 @@ type reservation struct {
 // endpoint for their rolling lifetime. Unknown requests remain charged.
 func budgetAdmission(ctx context.Context, tx *sql.Tx, g guard, endpoint string, now int64) error {
 	var last *int64
-	if err := tx.QueryRowContext(ctx, "SELECT max(at_ms) FROM m01_request WHERE source=?", Binance).Scan(&last); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT max(at_ms) FROM m01_request WHERE source=?", g.source).Scan(&last); err != nil {
 		return err
 	}
 	if last != nil {
@@ -97,13 +131,59 @@ func budgetAdmission(ctx context.Context, tx *sql.Tx, g guard, endpoint string, 
 		}
 		return &WaitError{UntilMS: oldest + hourMS, Reason: reason}
 	}
-	if err := check("", []any{Binance, now - hourMS}, limit, "source_hourly_limit"); err != nil {
+	if err := check("", []any{g.source, now - hourMS}, limit, "source_hourly_limit"); err != nil {
 		return err
 	}
 	if endpoint == Ranking {
-		return check(" AND endpoint IN (?, 'legacy')", []any{Binance, now - hourMS, endpoint}, g.endpointLimit, "ranking_hourly_limit")
+		return check(" AND endpoint IN (?, 'legacy')", []any{g.source, now - hourMS, endpoint}, g.endpointLimit, "ranking_hourly_limit")
 	}
-	return nil
+	var cfg oldConfig
+	if err := json.Unmarshal(g.config, &cfg); err != nil {
+		return err
+	}
+	family := "binance"
+	if g.source == Radar {
+		family = Radar
+	}
+	ceiling, ok := cfg.Endpoints[family][endpoint]
+	if !ok || ceiling < 1 || ceiling > 500 {
+		return fmt.Errorf("%w: unknown endpoint budget", ErrBlocked)
+	}
+	return check(" AND endpoint IN (?, 'legacy')", []any{g.source, now - hourMS, endpoint}, min(ceiling, g.limit), "endpoint_hourly_limit")
+}
+
+// admitSource is shared by every actual HTTP reservation (ranking and deep).
+func (s *Store) admitSource(ctx context.Context, tx *sql.Tx, source, endpoint string, now int64) (guard, error) {
+	g, err := readSourceGuard(ctx, tx, source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return g, fmt.Errorf("%w: old guard not transferred", ErrBlocked)
+	}
+	if err != nil {
+		return g, err
+	}
+	if now < g.lastClock {
+		return g, fmt.Errorf("%w: clock moved backwards", ErrBlocked)
+	}
+	if err := s.verifyHandoff(g); err != nil {
+		return g, err
+	}
+	if g.blocked {
+		return g, fmt.Errorf("%w: inherited or access-restriction block", ErrBlocked)
+	}
+	if now < g.ready {
+		return g, &WaitError{UntilMS: g.ready, Reason: "handoff_cooldown"}
+	}
+	if g.blockUntil > now {
+		return g, &WaitError{UntilMS: g.blockUntil, Reason: "source_cooldown"}
+	}
+	var inflight bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM m01_request WHERE source=? AND outcome='reserved')", source).Scan(&inflight); err != nil {
+		return g, err
+	}
+	if inflight {
+		return g, fmt.Errorf("%w: unresolved in-flight request", ErrBlocked)
+	}
+	return g, budgetAdmission(ctx, tx, g, endpoint, now)
 }
 
 // reserveRanking is the only path to the actual B-batch HTTP adapter. It
@@ -139,36 +219,8 @@ func (s *Store) reserveRanking(ctx context.Context, l lease) (reservation, error
 		if !auth.Allowed {
 			return fmt.Errorf("%w: %s", ErrBlocked, auth.Reason)
 		}
-		g, err := readGuard(ctx, tx)
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("%w: old guard not transferred", ErrBlocked)
-		}
+		g, err := s.admitSource(ctx, tx, Binance, Ranking, now)
 		if err != nil {
-			return err
-		}
-		if now < g.lastClock {
-			return fmt.Errorf("%w: clock moved backwards", ErrBlocked)
-		}
-		if err := s.verifyHandoff(g); err != nil {
-			return err
-		}
-		if g.blocked {
-			return fmt.Errorf("%w: inherited or access-restriction block", ErrBlocked)
-		}
-		if now < g.ready {
-			return &WaitError{UntilMS: g.ready, Reason: "handoff_cooldown"}
-		}
-		if g.blockUntil > now {
-			return &WaitError{UntilMS: g.blockUntil, Reason: "source_cooldown"}
-		}
-		var inflight int
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM m01_request WHERE source=? AND outcome='reserved'", Binance).Scan(&inflight); err != nil {
-			return err
-		}
-		if inflight != 0 {
-			return fmt.Errorf("%w: unresolved in-flight request", ErrBlocked)
-		}
-		if err := budgetAdmission(ctx, tx, g, Ranking, now); err != nil {
 			return err
 		}
 		raw, err := rankingRequest(j.NextPage)
