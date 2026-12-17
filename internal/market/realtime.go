@@ -30,6 +30,7 @@ const (
 type Contract struct {
 	Key         domain.InstrumentKey `json:"instrument"`
 	Status      string               `json:"status"`
+	Pair        string               `json:"pair,omitempty"`
 	BaseAsset   string               `json:"base_asset"`
 	QuoteAsset  string               `json:"quote_asset"`
 	MarginAsset string               `json:"margin_asset"`
@@ -120,6 +121,8 @@ type Engine struct {
 	mu                     sync.Mutex
 	clock                  domain.Clock
 	budgetBytes            int64
+	l2Reserve              int64
+	l2                     *L2
 	maxSymbols             int
 	catalogAt              time.Time
 	catalogObserved        time.Time
@@ -212,12 +215,12 @@ func (e *Engine) replaceCatalog(raw []byte, observed time.Time, epoch uint64) er
 		if status != "TRADING" {
 			continue
 		}
-		c := Contract{Key: domain.InstrumentKey{Venue: "binance", Market: "usdm", ContractType: textAt(row, "contractType"), Symbol: s}, Status: status, BaseAsset: textAt(row, "baseAsset"), QuoteAsset: textAt(row, "quoteAsset"), MarginAsset: textAt(row, "marginAsset"), TickSize: exact(row, "filters.PRICE_FILTER.tickSize"), StepSize: exact(row, "filters.LOT_SIZE.stepSize")}
+		c := Contract{Pair: textAt(row, "pair"), Key: domain.InstrumentKey{Venue: "binance", Market: "usdm", ContractType: textAt(row, "contractType"), Symbol: s}, Status: status, BaseAsset: textAt(row, "baseAsset"), QuoteAsset: textAt(row, "quoteAsset"), MarginAsset: textAt(row, "marginAsset"), TickSize: exact(row, "filters.PRICE_FILTER.tickSize"), StepSize: exact(row, "filters.LOT_SIZE.stepSize")}
 		on, known := atMS(row, "onboardDate")
 		delivery, _ := atMS(row, "deliveryDate")
 		c.Onboard = timestamp(on)
 		c.Delivery = timestamp(delivery)
-		if !safeText(c.Key.ContractType) || c.Key.Validate() != nil || !safeText(c.BaseAsset) || !safeText(c.QuoteAsset) || !safeText(c.MarginAsset) || !positive(c.TickSize) || !positive(c.StepSize) || !known || on.After(observed) {
+		if (c.Pair != "" && !safeText(c.Pair)) || !safeText(c.Key.ContractType) || c.Key.Validate() != nil || !safeText(c.BaseAsset) || !safeText(c.QuoteAsset) || !safeText(c.MarginAsset) || !positive(c.TickSize) || !positive(c.StepSize) || !known || on.After(observed) {
 			return fmt.Errorf("invalid active contract metadata for %s", s)
 		}
 		if len(next) >= e.maxSymbols {
@@ -685,7 +688,7 @@ func (e *Engine) Status() EngineStatus {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.clock.Now()
-	s := EngineStatus{Running: e.running, CatalogRefreshFailures: e.catalogRefreshFailures, AcceptedByDataset: make(map[Dataset]uint64, len(e.accepted)), CatalogAt: timestamp(e.catalogAt), CatalogReady: e.catalogReady(now), Symbols: len(e.entries), Subscriptions: len(e.subs), CacheBudgetBytes: e.budgetBytes, ReservedBytes: int64(len(e.entries)*symbolReserve + len(e.subs)*readerReserve), MaxSymbols: e.maxSymbols, Market: e.routes[0], Public: e.routes[1], Fresh: map[Dataset]int{Mark: 0, Ticker: 0, Book: 0, Liquidation: 0}}
+	s := EngineStatus{Running: e.running, CatalogRefreshFailures: e.catalogRefreshFailures, AcceptedByDataset: make(map[Dataset]uint64, len(e.accepted)), CatalogAt: timestamp(e.catalogAt), CatalogReady: e.catalogReady(now), Symbols: len(e.entries), Subscriptions: len(e.subs), CacheBudgetBytes: e.budgetBytes, ReservedBytes: e.l2Reserve + int64(len(e.entries)*symbolReserve+len(e.subs)*readerReserve), MaxSymbols: e.maxSymbols, Market: e.routes[0], Public: e.routes[1], Fresh: map[Dataset]int{Mark: 0, Ticker: 0, Book: 0, Liquidation: 0}}
 	for d, count := range e.accepted {
 		s.AcceptedByDataset[d] = count
 	}

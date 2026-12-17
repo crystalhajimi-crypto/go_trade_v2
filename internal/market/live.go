@@ -19,6 +19,8 @@ type liveSource struct {
 	client          *http.Client
 	dialer          *websocket.Dialer
 	catalogURL      string
+	l2RESTBase      string
+	l2WSBase        string
 	urls            [2]string
 	spacing         time.Duration
 	refreshInterval time.Duration
@@ -31,7 +33,7 @@ type liveSource struct {
 
 func binanceLiveSource() *liveSource {
 	r := newRunner(time.Second)
-	return &liveSource{client: r.client, dialer: r.dialer, catalogURL: restBase + "/fapi/v1/exchangeInfo", urls: [2]string{
+	return &liveSource{client: r.client, dialer: r.dialer, catalogURL: restBase + "/fapi/v1/exchangeInfo", l2RESTBase: restBase, l2WSBase: wsBase + "/market/stream?streams=", urls: [2]string{
 		wsBase + "/market/stream?streams=!markPrice@arr@1s/!ticker@arr/!forceOrder@arr/!contractInfo",
 		wsBase + "/public/stream?streams=!bookTicker",
 	}, spacing: 5 * time.Second, refreshInterval: 15 * time.Minute, minRefresh: time.Minute, readTimeout: 30 * time.Second, initialBackoff: 5 * time.Second}
@@ -238,6 +240,7 @@ func (e *Engine) run(ctx context.Context, s *liveSource) error {
 	}
 	e.used = true
 	e.running = true
+	l2 := e.l2
 	e.mu.Unlock()
 	defer func() { e.mu.Lock(); defer e.mu.Unlock(); e.running = false; e.notifyAll() }()
 	if err := s.catalog(ctx, e); err != nil {
@@ -246,7 +249,11 @@ func (e *Engine) run(ctx context.Context, s *liveSource) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var wg sync.WaitGroup
-	for _, worker := range []func() error{func() error { return s.streamLoop(ctx, e, 0) }, func() error { return s.streamLoop(ctx, e, 1) }, func() error { return s.refreshLoop(ctx, e) }} {
+	workers := []func() error{func() error { return s.streamLoop(ctx, e, 0) }, func() error { return s.streamLoop(ctx, e, 1) }, func() error { return s.refreshLoop(ctx, e) }}
+	if l2 != nil {
+		workers = append(workers, func() error { return l2.streamLoop(ctx, s) }, func() error { return l2.restLoop(ctx, s) })
+	}
+	for _, worker := range workers {
 		wg.Add(1)
 		go func(f func() error) {
 			defer wg.Done()

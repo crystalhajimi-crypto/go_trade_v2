@@ -224,3 +224,69 @@ go run ./cmd/marketengine
 ```
 
 默认应为 live=false、status=not_run、zero connections、symbols=0；不是实际行情验收。M01 验收期间不要求在同出口执行 `-live`。待确认共享 IP 预算后才可明确运行 `go run ./cmd/marketengine -live -duration 30s`，或协调24h资源验收；不并发重复启动。下一批 V2.3 重点品种 K线滚动/收盘与多周期、OI、多空比、基差、REST 有界调度与专项共享引用，仍须基于现有实际能力开发。Issue #3 保持 Open，M02/D8 未验收。
+
+## 2026-12-17 · V2.2 本机验证与 V2.3 L2 集中交付
+
+### V2.2 补充验证
+
+- 用户 Windows M02 独立工作树从 7600e16 fast-forward 到 fc1457a；全部11个 test 包（含 internal/legacy）均 ok，vet/build 后返回 PowerShell 未显示错误。默认 marketengine 的 live=false、status=not_run、symbols=0、两路 connections=0、reserved_bytes=0、running=false，512MiB 配置与4096标的上限正确显示。未要求用户运行 live，未动 M01 工作树。
+- GitHub V2.2 push CI [50169423800](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/50169423800) 和 PR CI [50169433773](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/50169433773) 均 completed/success，含 Windows/Linux test/vet/build、Linux race。隔离云端全仓 race 亦完成退出0（上一轮最终保护补丁前）；最终代码的 CI 已确认。本机真实长时运行/D8 仍未完成。
+
+### V2.3 实现范围
+
+基于 fc1457a，同一 M02 分支与 Draft PR #18；复用 M00 Decimal、InstrumentKey、EvidenceTimes 与 M02 L1 活跃目录、生命周期及市场网络保护。没有新依赖、数据库、私有 API、订单、连续行情落盘或 M01/公共契约修改。
+
+| 能力 | 实际实现及限制 |
+|---|---|
+| 重点品种按需订阅 | 每 Engine 在运行前可 EnableL2(maxTargets)，1–16 个活跃且精确匹配目录的 instrument；每个消费者声明 K线及/或具体统计数据集。相同品种同数据集共享缓存和任务，独立引用计数，最后一个引用释放后删除该数据集缓存、取消任务/在途 REST；最后一个数据集释放时移除品种。目录隔离/身份版本改变撤销订阅并关闭通知，调用者须重新确认并订阅。 |
+| K线共享 WS | 原两条 L1 连接不增加订阅，L2 按当前 K线目标集合至多一条额外 combined market 连接。相同目标增减消费者不重新连接；目标集合变化取消旧连接、串行重建合并 URL，等待共享 pacing，不使用动态 SUBSCRIBE ACK 协议。重建期间当前开盘数据立即失效，全体保留目标触发有界 REST 预热/修补；这是初版保守选择，会造成短暂连接缺口，后续可优化为验证过的动态订阅。没有 K线目标时不建立连接。只接受明确目录 + 精确 stream/事件/内嵌 symbol 与 1m 周期，初版 stream symbol 支持 ASCII 大写字母、数字、下划线。 |
+| 1m 滚动窗 | 每重点品种固定1440个 UTC 分钟槽；首次/重连/缺口触发 `/fapi/v1/klines` 指定 start/endTime、limit=1440，endTime 为当前分钟之前的最后毫秒，按上线时间裁剪。来源 [USD-M REST market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data) 支持最大1500根请求。只纳入已结束分钟且边界/身份/时间/价量/笔数合法数据，验证完整响应结构，非连续区间标缺口。正常时每分钟检查最近3个应结束分钟（10秒宽限）；发现未闭合缺口、无效WS或连接重建，按每品种至少60s间隔有界补取。旧缺口仍可能保留到后续修补/滑出窗口，不宣称历史完整。 |
+| 开盘与收盘 | WS `k.x=true` 才是 WS 最终收盘；REST 无 closed 标记，只使用明确截止的过去完整分钟请求。未收盘独立 latest open（当前 generation、5s freshness、当前分钟），禁止用于完成周期聚合；断开/重建立即失效。最终同分钟完全相同数据保留最早真实接收时间，跨来源不一致标 conflict，直到滚动淘汰，不用后到值直接覆盖。未收盘乱序拒绝、同事件时间内容冲突明确失效。 |
+| 多周期精确聚合 | 1m、3m、5m、15m、30m、1h、2h、4h，UTC 固定周期边界；首开末收、最高最低、加总 base/quote 量、主动买入 base/quote 及笔数。必须连续、全部最终收盘、无冲突且 available_at ≤ as_of；任何缺失/不可用/冲突返回无 candle 的显式状态，不补0。笔数和 Decimal 溢出拒绝。高周期可用时刻取全部组成数据最大 available_at，不伪造历史运算或来源发布时间。 |
+| OI / 多空比 | 当前 OI（base quantity，非净多净空）、5m OI历史（数量和 quote notional）、全市场账户多空比、Top账户多空比、Top持仓多空比、taker buy/sell ratio 和源数量；分母与单位分别声明，不把 taker buy/sell 当开平仓或资金净流。 |
+| 基差与资金费 | 5m basis 使用 exchangeInfo 的 pair 与经确认 PERPETUAL/CURRENT_QUARTER/NEXT_QUARTER contractType 参数，返回 pair/type 必须精确匹配；无 pair 或类型不支持明确拒绝，不猜测。basis 与费率允许真实负值；结算 funding history 与 L1 当前/预计费率不混淆，可选结算标记价未知为 null。 |
+| REST 统计窗口 | 每品种每统计数据集最多288条按原始 source timestamp 的观察记录；5m/资金结算首次与轮询请求12行，当前OI请求1条；初始获取不伪造24h完整统计。5m 时间戳对齐验证、跨行断点明确，资金结算不假定固定间隔。交易 Kline REST 与 taker ratio 无独立每行 symbol，身份由精确请求范围及活跃目录提供；其他统计核对返回的 symbol 或 pair/type。限额范围内重复不覆盖可用时间，修订冲突不猜测。 |
+| 新鲜度、时间及读取 | 初次 REST 数据即使历史源时间早于当前，available_at 仍为实际解析/发布时刻；未来源时间拒绝，未发布/未可用不参与当前决策。ReadCandles 仅读取有限缓存内完成周期；ReadOpenCandle 单独返回已知未收盘；ReadStatistics 按需窗口、质量/缺口及可用性。OI刷新目标1min/TTL2min，5m统计刷新目标5min/TTL15min，已结算 funding 15min/TTL24h（初版保守配置，非 SLA）。队列拥挤或网络失败可能未达目标，过期/失败不输出可决策值。统计历史只有当前有限观察窗，不是 V2.5 HistoricalReader。 |
+| 有界队列和资源 | 每 L2 目标逻辑容量预留8MiB，加 L2 512消费者×2KiB、每消费者1槽合并通知；创建 L2 时从同一 M00 MarketCacheMiB 划拨并收紧 L1 maxSymbols，不能为 L1 和 L2 各自凭空分配512MiB。容量预留包含未来目标空槽、不是实际 heap/RSS；单响应/帧仍4MiB，固定1440分钟和288统计槽，最多16目标、每目标9数据集、一个 REST 执行循环。临时解码及 Go heap 另测。 |
+| 共享接口保护 | L1 两路 WS、L2 目标WS、目录和 L2 REST 共用 liveSource 的至少5s请求/握手起始间隔；按到期任务扫描选择，无无限任务队列。正常网络失败有界重试，取消/释放停止相关请求；命中 HTTP/WS 保护、-1003/-1008 或观测权重≥300/min 时整套 market engine 停止，无自动绕过或改阈值。300是保守停止线，不是交易所真实全局硬限额，不修改 M01 guard。 |
+
+当前窄接口为 Engine.EnableL2、L2.Subscribe/Updates/Close、ReadCandles、ReadOpenCandle、ReadStatistics、Status。市场因子、策略等跨模块消费契约待 M00 协调；本批无 M05 指标/策略、L3 AggTrade/深度、历史文件读取器、标记/指数K线历史或持久化元数据版本实现。
+
+### V2.3 自动验证（最终代码，Linux Go 1.25.0）
+
+- `go test -mod=readonly ./...`、`go vet -mod=readonly ./...`、`go build -mod=readonly ./...`、`go mod verify`、`go test -mod=readonly -race ./...` 全部退出0；专项 race/cover market 79.5%、marketengine 35.3%，真实网络 CLI 不计入单测覆盖。gofmt、diff 检查。
+- 专项覆盖：真实 Decimal 精确聚合和笔数/量额、UTC 对齐、未收盘/未来/历史补齐可用性、缺口/同分钟冲突、数据集身份与 basis/负费率/可空、统计连续性/TTL/容量、同品种共享引用、预算/目标拒绝、不在目录/隔离撤销、mock 真实共享 WS+REST、增加/移除目标重建 generation、最后引用取消在途 REST、并发订阅释放、L2 保护停止整个 L1/L2、dry run/输入参数验证。新版本 Windows 用户本机及 CI 尚待验证。
+
+### V2.3 真实采样与保护停止（2026-12-17 UTC，隔离云端）
+
+显式一次 `go run ./cmd/marketengine -live -duration 100s -symbols BTCUSDT -stats`。活跃目录可用于决策时刻 22:18:30.226Z，825 个活跃合约。此前已确认 V2.1/2.2 market/public 路由；本轮新增目标 K线 WS + REST。**本次进程退出1 / status=failed**，不是全部真实验收通过。停止前已实际获得：
+
+| 范围 | 观测结果 |
+|---|---|
+| BTCUSDT交易K线 REST | 1440根接受收盘1m，滚动槽1440，冲突0 |
+| BTCUSDT K线 WS | 138条已接受更新，1条明确收盘消息，拒绝0；采样末尾有新鲜未收盘更新 |
+| 多周期组成覆盖 | 最近3个1m、5m、15m、1h、4h窗口各3组完整组成覆盖；精确聚合算法由自动样本测试验证，不把覆盖计数冒充与外部高周期价格逐字段对账 |
+| OI | 1条当前持仓量已接受、12条5m历史数据 |
+| 其他统计 | 全市场账户、Top账户、Top持仓、taker ratio、basis、已结算资金费各12条样本；8类统计查询最新质量全部 known，未声明30天历史覆盖 |
+| 连接及缓存 | L1 market/public 各1次、L2目标1次；L2消费9句柄共享1条目标连接，退出时3条连接均关闭，L2 targets/subscriptions 归零，L1实时 fresh=0 |
+| 资源 | L2逻辑预留9MiB（1目标容量8MiB+消费者预留1MiB）；合计 L1/L2 22,953,984 B（21.89MiB），采样 Go HeapAlloc 峰值16,869,392 B（约16.09MiB），结束11,236,456 B（约10.72MiB），非RSS、非长期峰值/压测验收 |
+
+本轮 L2 记录10次 REST 尝试；在已有上述有效数据后，某次响应观测 IP 权重达到保守300/min停止线，返回 `rate limited: conservative IP weight ceiling reached (300/min observed); no further requests`，进程按设计立即保护关闭；rate-limit 停止是终止条件而非普通解析失败。本报告不含触发响应具体接口/权重值，不猜测其他共享出口流量，也不把它当作 HTTP429。没有提高停止线、切换出口或立即重试。随后完善 REST/WS 解析后可用时间发布、L2 protection_stops 计数、窗口聚合质量及 mock 整体保护停止等测试，最终自动回归通过；未再次联网。真实数据仅保留聚合统计，不提交原始行情。
+
+尚缺：用户本机 V2.3 离线回归、新 CI、协调共享IP预算后完整连续真实运行、实际多标的与重连修补/跨周期逐字段对账、长时资源及 D8；没有把保护停止说成全量采样验收。下一批 V2.4 L3 按需聚合成交和深度序列重建，必须保持共享预算与数据缺口语义。
+
+### Windows M02 独立工作树更新
+
+```powershell
+cd D:\Projects\go_trade_v2_m02
+git branch --show-current
+git fetch origin
+git pull --ff-only
+git log -1 --oneline
+go test ./...
+go vet ./...
+go build ./...
+go run ./cmd/marketengine -symbols BTCUSDT -stats
+```
+
+默认仍 live=false、status=not_run；L2 target_count/subscriptions/connections/rest_requests 均0。启用 L2 参数只创建计划与逻辑预算，不打开网络、不写库。只有 M01 测试负责人/00 总控协调共享 IP 预算后才明确添加 -live；本批不要求用户本机真实联网，Issue #3 保持 Open。

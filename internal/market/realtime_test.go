@@ -22,7 +22,7 @@ const testEpoch int64 = 1797530000000
 func fixtureCatalog(symbols ...string) []byte {
 	var items []string
 	for _, s := range symbols {
-		items = append(items, fmt.Sprintf(`{"symbol":%q,"status":"TRADING","contractType":"PERPETUAL","baseAsset":"BTC","quoteAsset":"USDT","marginAsset":"USDT","onboardDate":1600000000000,"deliveryDate":4133404800000,"filters":[{"filterType":"LOT_SIZE","stepSize":"0.001"},{"filterType":"PRICE_FILTER","tickSize":"0.10"}]}`, s))
+		items = append(items, fmt.Sprintf(`{"symbol":%q,"pair":"BTCUSDT","status":"TRADING","contractType":"PERPETUAL","baseAsset":"BTC","quoteAsset":"USDT","marginAsset":"USDT","onboardDate":1600000000000,"deliveryDate":4133404800000,"filters":[{"filterType":"LOT_SIZE","stepSize":"0.001"},{"filterType":"PRICE_FILTER","tickSize":"0.10"}]}`, s))
 	}
 	return []byte(`{"symbols":[` + strings.Join(items, ",") + `]}`)
 }
