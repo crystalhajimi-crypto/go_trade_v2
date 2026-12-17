@@ -154,3 +154,73 @@ Get-Content audit-output/m02-v2.1-probe.json -Raw | ConvertFrom-Json | Select-Ob
 真实采样只保留计数及结构结论于文档，有限样本报告在本次隔离工作区 audit-output，不提交原始行情数据。初次全量探测是修复前探测器结果，修复后仅 exchangeInfo / mark_stream 专项复测，不冒充最终版本全量通过。尚缺：用户本机验收（M01 同 IP 预算需协调）、合约信息事件样本、历史实际档案和跨期覆盖、持续资源及断线恢复、M02 统一缓存/消费者契约。下一批 V2.2 应使用活跃合约元数据约束缓存，不将所有 st=1 数据直接计入活跃 universe，显式处理未上市/退市/未知与字段级新鲜度。V2.1 可进入下一批实施，但真实验收缺项持续追踪，D8 不关闭。
 
 自动检查记录（最终代码、Linux Go 1.25.0）：`go mod download`、`go mod verify`、`go test -mod=readonly ./...`、`go vet -mod=readonly ./...`、`go build -mod=readonly ./...` 均已完成并通过；M02 专项 `go test -race -cover ./internal/market ./cmd/marketprobe` 通过（71.7% / 60.0%），gofmt 与 staged diff 检查通过。全仓库 race 已启动，尚待最终退出结果，随后以 Issue #3/CI 记录为准；未把其当成通过。Windows CI 与用户本机验证待完成。
+
+## 2026-12-17 · V2.1 本机补充验收与 V2.2 集中交付
+
+### V2.1 实际补充验证
+
+- 用户 Windows 本机已建立独立 worktree `D:/Projects/go_trade_v2_m02`：M02 为 `feature/m02-probe-v2.1` / `7600e16`，原目录 `D:/Projects/go_trade_v2` 保持 M01 的 `feature/m01-integration-v1.8` / `649f8d5`。两目录不同工作树，共享 Git 对象，不共享工作文件。未切换 M01 分支。
+- 用户粘贴的 `go test ./...` 输出中 cmd/gotrade、cmd/marketprobe、collector、config、domain、market、scheduler、storage、telemetry 均 ok，后续 vet/build 返回 PowerShell 且未显示错误；原始粘贴未单列 legacy 或每个退出码，不补造结果。默认 `marketprobe -scope all` 明确列出 30 项全部 not_run（18 REST、8 WS、4 archive），没有运行 live。
+- GitHub V2.1 push CI [50166341028](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/50166341028) / PR CI [50166378683](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/50166378683) 均 completed/success，CI 流程含 Linux/Windows test/vet/build 和 Linux race。V2.1 可继续下一批开发；用户本机不必在 M01 最终稳定性验收期间另做真实联网探测。合约事件、实际历史 ZIP/覆盖、D8 仍待验收。
+
+### V2.2 本批实现（L1，不含 L2/L3/历史）
+
+基于上述 V2.1 commit，继续同一独立 M02 分支及 Draft PR #18 顺序提交，避免 Windows 工作树反复切分支。仅新增 `internal/market/realtime.go`、`live.go`、专项测试和独立 `cmd/marketengine` 入口；追加本模块文档。无需新增依赖、M01 数据库/任务/guard、公共领域契约、配置文件、主入口或公共进度文档修改。无 API key、无真实订单。
+
+| 实际能力 | 实现与限定 |
+|---|---|
+| 活跃合约宇宙 | 用 USD-M exchangeInfo 完整响应原子发布 TRADING 合约；同名冲突、非法精度、超容量拒绝整批。严格 PRICE_FILTER/LOT_SIZE、上线/交割时间、币种和 domain.InstrumentKey（venue=binance, market=usdm, contractType 来自源）；不靠后缀或 st=1 直接纳入。不持久化历史元数据版本。 |
+| 共享 WS | 一个 Engine 生命周期固定 market / public 两条连接；market 包含 mark、ticker、forceOrder、contractInfo，public 包含 bookTicker。消费者读缓存，不自行联网。全市场 L1 独立运行，释放最后一个消费者不关闭 L1；按需 L2/L3 专项引用计数及远端释放留后续。 |
+| 标记与指数 | 精确 Decimal 标记、指数、资金费率比例、下次计划结算时间、估算结算价等；T=0 为 missing/null，真实 r=0 保留。原始字段不直接作为通用字段名；Value.Name 用规范化语义（mark_price/index_price/funding_rate 等），SourceField/Kind/Unit 可追踪；可空字段独立 quality/reason。 |
+| Ticker | 最新成交价、滚动24h OHLC、价格变化（绝对/百分比）、量额、笔数、加权价、窗口起止；变化数组未包含某品种不清空旧值，过期时则不暴露为 known。非 UTC 日线。 |
+| 最优报价 | bid/ask 价量、update_id、源事件和交易时间；验证价量、交叉报价、乱序及重复；best quote 不等于完整订单簿，无连续序列/完整深度承诺。 |
+| 观测强平 | 每活跃品种12个1分钟时间桶，只统计收到且接受的 BUY/SELL 强平订单快照消息，保持订单侧不等于持仓侧。相同事件时间的完全重复丢弃、内容冲突拒绝；不能推导完整强平次数/成交量/名义金额。没观测到不建立零桶；输出 partial=true；断线新 generation 首次观测清空旧桶，窗口不可跨缺口使用。 |
+| 合约变更 | contractInfo 不当作完整元数据；匹配标的立即 quarantine，触发合并 REST 刷新（至少60s间隔），定时15min刷新，30min catalog TTL。刷新期间发生合约事件时，用 epoch 防旧响应解除隔离；无有效刷新不恢复。新上市按完整 REST 确认；退市移出活跃池。 |
+| 数据可用性 | domain.EvidenceTimes 记录 source event、实际接收、处理及 available_at；源必填时间不得晚于接收时间（下次结算为计划时间例外）。事件过期阈值 Mark 5s、Ticker 30s、Book 15s、观测强平12min、元数据30min。未知、冲突、过期、连接断开、等待新 generation 返回明确状态，不返回可决策字段。最新缓存不是历史窗口：若 latest 在 as_of 后才可用则拒绝，不冒充历史查询。 |
+| 消费者 | M02 内部窄接口 Engine.Instruments、Read(key,dataset,asOf)、Subscribe(key,dataset)、Updates、Close、Status；最多512消费者，每个1个合并通知槽，不阻塞 WS，不当作逐条事件日志。关闭幂等；读出副本防污染；消费者每次决策按 as_of 查询并判断 quality，TTL 到期不保证主动通知。公共接口语义不改，跨模块正式集成需 M00 协调。 |
+| 断线及限流 | 路由独立 generation，断开旧值立即失效，新连接仅发布新采样；5s–60s指数回退，连接读超时30s，连接/REST 请求开始间隔≥5s；普通网络故障重连，403/418/429/451、观测权重≥300、非成功 Retry-After、-1003/-1008 或 WS 1008/1013 保护停止整个引擎。无绕过/备用出口；后台其他进程可能共享 IP 配额，M01 guard 不变。 |
+| 资源 | 最大4096活跃标的、单消息/REST body 4MiB、单数组4096条、512个消费者、固定桶/最新值，单线程处理每路消息无无界队列；逻辑缓存预留16KiB/标的、2KiB/消费者，按 M00 MarketCacheMiB 限制，最小2MiB，默认512MiB。该逻辑预留不是 malloc/RSS 硬上限，临时解码/刷新及 Go 运行时开销另外实测。默认不写库、不落盘连续行情，CLI 只 stdout 输出有限状态。 |
+
+实现中的配置取值（TTL、重连、配额停止线、逻辑预留、最大量）是 V2.2 保守初版运行参数，不代表用户已经验收、交易所实际全局限额或后续生产参数。尚未提供已完成的历史 reader、L2/L3、订单簿完整性及长期稳定性的证明。
+
+### V2.2 自动验证（Linux Go 1.25.0）
+
+- `go test -mod=readonly ./...`（含 internal/legacy）、`go vet -mod=readonly ./...`、`go build -mod=readonly ./...`、`go mod verify` 均通过。M02 专项 `go test -mod=readonly -race -cover ./internal/market ./cmd/marketengine` 通过；market 覆盖76.9%、marketengine 32.3%（真实联网 CLI 路径不计入单元覆盖）。
+- 测试覆盖 mock REST/两路 WS、真实 Decimal/零/缺失、混合 UM/CM、活跃集合、原子目录/超容量/并发刷新隔离、未来源时间/未来 as_of 拒绝、乱序/重复/冲突、源过期、真实 mock 重连新 generation、退出后两路关闭、保护 HTTP 与 WS 错误帧、慢消费者合并通知/512上限/并发释放、强平窗口封顶、默认 dry run/无连接。全仓库 race 另行记录最终状态；Windows 本机和新 GitHub CI 未验证，不标记通过。
+
+### V2.2 真实验证（隔离云端，非用户本机）
+
+两次明确 opt-in `go run ./cmd/marketengine -live -duration 30s`，均退出0、samples_observed。第一次目录 825 活跃，标记825、Ticker631、报价762、观测强平3个品种；第二次于 catalog available_at 2026-12-17T22:05:34.776Z，包含全部指标如下。最后补充错误码保护与区分失效原因后完成最终自动回归；未第三次联网，不将错误分支说成真实触发过。
+
+| 第二轮实际样本 | 结果 |
+|---|---|
+| 活跃合约 | 825，quarantine 0 |
+| 标记 | 18,150 accepted，825 / 825 fresh |
+| Ticker | 2,946 accepted，602 / 825 fresh |
+| 最优报价 | 1,890 accepted，743 / 825 fresh |
+| 观测强平 | 5 条已接受快照消息，3个品种有新鲜观测；非完整强平活动 |
+| 合约信息 | 0 条，静默，仍没有真实变更事件样本 |
+| 排除项 | market: 681 CM、3432 不在活跃池；public: 58 CM、0 不在活跃池；两个 route rejected/older_or_duplicate 均0 |
+| 连接 | market/public 各1次实际连接；到时各1次关闭，最终 connected=false，所有实时数据 fresh=0，无旧值泄漏 |
+| 资源 | 逻辑缓存13,516,800 B（12.89MiB），默认 budget536,870,912 B；每秒采样 Go HeapAlloc 峰值12,899,888 B（约12.30MiB），结束12,515,600 B（约11.94MiB）。不是RSS、实际峰值上限或24h稳定性证明。 |
+
+真实网络样本不提交行情原文，只记录聚合统计；强平和 contractInfo 仍不能按静默时段断言完整性或不支持。数据收集时窗含连接建立和共享节流，变化流覆盖不能据此等同全部活跃品种均有同一时点快照。没有依赖 M01 的运行库或修改其状态。尚未验证长时真实断线、全真实 contractInfo、REST 交叉口径、全天资源稳定与历史需求。
+
+### 本机更新与离线集中检查
+
+M02 worktree 已存在时，仅在对应目录 fast-forward：
+
+```powershell
+cd D:\Projects\go_trade_v2_m02
+git branch --show-current
+git status --short
+git fetch origin
+git pull --ff-only
+git log -1 --oneline
+go test ./...
+go vet ./...
+go build ./...
+go run ./cmd/marketengine
+```
+
+默认应为 live=false、status=not_run、zero connections、symbols=0；不是实际行情验收。M01 验收期间不要求在同出口执行 `-live`。待确认共享 IP 预算后才可明确运行 `go run ./cmd/marketengine -live -duration 30s`，或协调24h资源验收；不并发重复启动。下一批 V2.3 重点品种 K线滚动/收盘与多周期、OI、多空比、基差、REST 有界调度与专项共享引用，仍须基于现有实际能力开发。Issue #3 保持 Open，M02/D8 未验收。
