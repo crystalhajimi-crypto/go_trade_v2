@@ -1,6 +1,6 @@
 # M01 交易员数据采集
 
-2026-12-16 · V1.1–V1.2 A 批真实离线验收通过，PR #14 已合并（main 56bdd3f）；V1.3–V1.5 B 批本机真实种子、共享限流接管、完整34页Top1000、同批次幂等及准入抽样通过（PR #15），收尾后进入 C 批。依赖：M00 已验收。
+2026-12-17 · A V1.1–V1.2、B V1.3–V1.5 已合并；C V1.6–V1.7 真实小样本采集、独立预算、并行、增量、去重、门禁和动态调度验收达成（PR #16），待收尾CI及合并；D V1.8 全量集成验收与M03交接仍待实施。依赖：M00 已验收。
 
 职责：Binance、911Quant、永久研究资格、排行榜、订单、仓位、资金、分页及调度。
 
@@ -450,3 +450,30 @@ go run ./cmd/gotrade m01 deep-audit $runtime $job
 依据真实列表确认 Radar 详情ID，单独采 events/history/detail（缺口区别部分覆盖与业务失败），确认各自记账及完整响应。再测试动态 planner/dispatch、页级暂停和补缺。默认不跑整池、不开始长时worker直到样本对账。真实数据、两个来源的字段兼容性、实际增长率、旧库与新运行库端到端去重范围、跨进程强退及备份后的 guard 对账尚未通过实机；后续 D 批 V1.8 完整验收。如真实接口字段/分页与旧协议不同，修复后重新验收，不放宽未授权或缺口策略。不关闭 #2，不擅自合并 draft；公共进度与契约由00总控同步。
 
 本轮开发环境 Linux Go 1.25.0 实际 `go test -count=1 -cover ./...` 八包均通过（collector 68.6%、CLI 34.1%）；新增11个 collector 定向测试与一个CLI参数门禁测试，覆盖 v1→v2 真实SQLite fixture、完整榜单与旧 seal 保留、深采端点/资金别名、回执去重及读回篡改拒绝、订单分页/重开/水位及缺口/自动补采、所有授权/排名优先/暂停栅栏、独立Radar名单/事件/历史/详情/缺席回归、跨来源隔离及预算、429与不确定在途恢复、缺 guard 和 endpoint ceiling。Go vet/build、mod verify 和 git diff --check 已通过；最终 race 与双平台 Actions 以实际执行结果及 PR 记录为准。仅合成/本地SQLite验证；真实API及用户库仍未执行验证。
+
+## 2026-12-17 · C 批 V1.6–V1.7 本机真实小样本验收结论（PR #16）
+
+验收代码 `94240ef0bf3e033a69ac541d46f88030d1ebaefd`（14文件 +3653/-74），[Push CI](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49879254179)、[PR CI](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/49879263491) 均 completed/success。Windows 本机八包 go test、vet/build 无报错，用户执行 runtime pre-C 在线备份成功后首次打开原运行库（private version 2），SeedHash、2161身份、204历史资格/1956未确认/1待复核、旧完整榜单、失败批与原 Binance guard 保留。未重新 init 或接管 Binance。
+
+### 用户本机真实样本与独立回读（12月16–17日）
+
+| 验收项 | 实际结果 |
+|---|---|
+| Binance详情（含资金原字段）、订单、仓位 | 首轮分别1、4、15条；各Used=1、complete，deep-audit 成功回读相同观察及版本；资金仅同详情接口原字段，未验证独立资金流水 |
+| 跟单者分页 | 页预算1时30/600、partial/page_budget_exhausted 且证据保留；独立完整刷新20页/600条、Used=20/Budget=25、complete，deep-audit 600观察/600版本/无该批gap。两批非原子快照，旧partial不抹去 |
+| 911Quant独立接管 | 旧141历史请求、最近1h=0、无中断锁；独立8s、500/h、traders240/events180/history30/trader_detail60/other30；接管后HandoffReady=true、GuardBlocked=false，Binance仍独立保留8s/500及排名预留40 |
+| Radar三类源发现 | traders 34、events 30、history 12条；每类1次请求且已读回；events partial/radar_event_extent_unknown、history partial/radar_history_limited；当前13个授权雷达，原204个永久许可不因活跃状态而撤销 |
+| 次日增量订单 | 真实新增窗口从先前末水位回叠3600000ms，首次24h及本次连续覆盖 from=1797374379037 through=1797541233462；6条、Used=1、complete，独立读回6/6、GapReason=null |
+| Radar详情与双进程并行 | 次日刷新名单33条，仍13个授权；单交易员详情201条/201版本读回、1次请求，partial/radar_history_limited；Binance增量与Radar详情 Job.CreatedMS 相差16ms，两个采集任务执行区间重叠（非精确HTTP报文时间），两个来源独立记账 |
+| 运行期重复内容 | 实时样本截至幂等验收前：Binance 656观察/626版本、Radar310观察/310版本，共966/936；差30为重复内容观察保留而唯一版本未重复新增。不等同旧档案与运行库跨库全量去重 |
+| 同任务及实际入队门禁 | 同ID订单再入队返回原complete/Used=1；普通Top1000及pending样本尝试detail/funds/orders/positions/copiers，脚本最终 Idempotency and Authorization PASS（粘贴可见9条单项PASS，pending copiers未单列，最终脚本通过）。五张表计数前后一致：request454、payload73、deep_job11、observation966、revision936；无新增请求、载荷、任务、观察或版本。归档/未知/发送前撤权等边界由定向合成测试覆盖 |
+| 真实动态调度 | Binance Plan.Eligible=400（100核心×4能力），SkippedNotDue=2；自动选P1 copiers、1页4条、complete。Radar Eligible=16（13当前授权详情+3源发现），SkippedDenied=1/SkippedNotDue=2；自动选P1 trader_detail、1页11条、partial/radar_history_extent_unknown。均来自真实dispatch，新增两次请求。该两批单独deep-audit未转贴；不声称新的总唯一版本数 |
+| 专项自动化 | Windows `TestDeepOrderCursorWatermarkAndGapRepair`、`TestDeepActualGateAllEntryPathsAndPriority`、`TestDeepQueuePlanAndGuardFailure`、`TestDeepFenceAndAutomaticGapPlan` 均PASS，合计8.036s。分页游标重开、缺口并集修复、优先级、暂停/代次、门禁及独立限流由受控样本覆盖 |
+
+截至两次真实dispatch前，454条总请求回执=原B 283+独立旧Radar141+C实际30；73个原始响应哈希（含B阶段44）；实际新深采请求30次。最终2次dispatch另有真实响应，未重复全局计数/回读，待D整体对账。所有数字源自用户本机输出，未在开发环境直接访问真实库；不提交真实身份或原始载荷。
+
+### C 批退出与保留事项
+
+C批以真实可验证能力的小样本采集、增量、独立来源限流、并行、去重、入队门禁及自动计划为范围达到退出门槛；最终全量数据底座验收仍归D。911Quant源返回历史范围未知或limited 的任务正确标partial，不推进完整历史水位；Binance预算不足的历史跟单者partial保留。没有真实未解决订单时间缺口，不为验收人为造生产缺口，分段修复及恢复由受控测试验证。资金流水/Smart Money无已证实的独立能力，未接入、未验收，不补造数据。逐字段金额/币种/时间口径的独立样本对照、旧库→档案→运行库端到端证据与去重范围、大规模长期调度及资源增长、真实强退/重启/限流恢复、备份恢复和备份后预算对账由D做最终集成验收；如有真实缺口须明确原因及处置，不能以CI代替实机。
+
+下一批按正式四批路线 D V1.8 集成验收与必要整改、M03原始证据交接；不提前关闭Issue #2。用户未启用常驻worker及排名计划，保持显式运行；不重建runtime、不清空外部guard/seal、不再运行旧程序。旧快照/紧凑库及备份、Stage、旧主/holdings/WAL和pre-C备份保留到最终对账后再决定清理。本次仅更新模块验收文档，不改公共契约/其他模块；00总控负责同步README/公共进度。
