@@ -213,13 +213,23 @@ type DeepAudit struct {
 func (s *Store) AuditDeep(ctx context.Context, id string) (DeepAudit, error) {
 	var out DeepAudit
 	err := s.db.Query(ctx, func(c *sql.Conn) error {
+		var err error
+		out, err = auditDeep(ctx, c, id)
+		return err
+	})
+	return out, err
+}
+
+func auditDeep(ctx context.Context, c queryer, id string) (DeepAudit, error) {
+	var out DeepAudit
+	err := func() error {
 		j, err := scanDeep(c.QueryRowContext(ctx, deepSelect+" WHERE id=?", id))
 		if err != nil {
 			return err
 		}
 		out.Job = j
 		rows, err := c.QueryContext(ctx, `SELECT r.id,r.source,r.endpoint,r.generation,r.page,r.outcome,r.request_json,r.response_hash,p.raw,a.generation,a.page,a.cursor
- FROM m01_deep_attempt a JOIN m01_request r ON r.id=a.request_id LEFT JOIN m01_payload p ON p.hash=r.response_hash WHERE a.job_id=? ORDER BY a.page,r.at_ms,r.id`, id)
+	 FROM m01_deep_attempt a JOIN m01_request r ON r.id=a.request_id LEFT JOIN m01_payload p ON p.hash=r.response_hash WHERE a.job_id=? ORDER BY a.page,r.at_ms,r.id`, id)
 		if err != nil {
 			return err
 		}
@@ -294,7 +304,8 @@ func (s *Store) AuditDeep(ctx context.Context, id string) (DeepAudit, error) {
 			var total *int
 			var cursor, request string
 			var risk bool
-			if err := c.QueryRowContext(ctx, "SELECT request_id,total,count,cursor,boundary_risk FROM m01_deep_page WHERE job_id=? AND page=?", id, r.page).Scan(&request, &total, &n, &cursor, &risk); err != nil {
+			var observedMS int64
+			if err := c.QueryRowContext(ctx, "SELECT request_id,total,count,cursor,boundary_risk,observed_ms FROM m01_deep_page WHERE job_id=? AND page=?", id, r.page).Scan(&request, &total, &n, &cursor, &risk, &observedMS); err != nil {
 				return err
 			}
 			if request != r.id || !sameInt(total, p.total) || n != len(p.records) || cursor != p.nextCursor || risk != p.boundaryRisk {
@@ -307,9 +318,10 @@ func (s *Store) AuditDeep(ctx context.Context, id string) (DeepAudit, error) {
 			for _, rec := range p.records {
 				var ok bool
 				if err := c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM m01_deep_observation o JOIN m01_deep_revision d ON d.source=o.source AND d.source_id=o.source_id AND d.kind=o.kind AND d.record_key=o.record_key AND d.content_hash=o.content_hash
- WHERE o.request_id=? AND o.path=? AND o.source=? AND o.source_id=? AND o.kind=? AND o.record_key=? AND o.content_hash=?
- AND EXISTS(SELECT 1 FROM m01_deep_observation first WHERE first.request_id=d.first_request AND first.path=d.first_path
- AND first.source=d.source AND first.source_id=d.source_id AND first.kind=d.kind AND first.record_key=d.record_key AND first.content_hash=d.content_hash AND first.observed_ms=d.first_observed_ms))`, r.id, rec.path, j.Source, rec.id, rec.kind, rec.key, rec.hash).Scan(&ok); err != nil || !ok {
+	 WHERE o.request_id=? AND o.path=? AND o.source=? AND o.source_id=? AND o.kind=? AND o.record_key=? AND o.content_hash=? AND o.observed_ms=?
+	 AND (d.first_request<>o.request_id OR d.first_path<>o.path OR d.source_time IS ?)
+	 AND EXISTS(SELECT 1 FROM m01_deep_observation first WHERE first.request_id=d.first_request AND first.path=d.first_path
+	 AND first.source=d.source AND first.source_id=d.source_id AND first.kind=d.kind AND first.record_key=d.record_key AND first.content_hash=d.content_hash AND first.observed_ms=d.first_observed_ms))`, r.id, rec.path, j.Source, rec.id, rec.kind, rec.key, rec.hash, observedMS, rec.sourceTime).Scan(&ok); err != nil || !ok {
 					return ErrConflict
 				}
 				k := rec.id + "\x00" + rec.kind + "\x00" + rec.key + "\x00" + rec.hash
@@ -337,7 +349,7 @@ func (s *Store) AuditDeep(ctx context.Context, id string) (DeepAudit, error) {
 			return err
 		}
 		return nil
-	})
+	}()
 	return out, err
 }
 func sameInt(a, b *int) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
