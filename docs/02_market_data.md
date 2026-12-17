@@ -71,3 +71,86 @@ L1全市场最新值，L2主流和研究池活跃合约，L3策略专项高频�
 - 历史：记录数据集、范围、来源文件/版本、校验和、缺口、覆盖与可用时间规则；不可恢复的深度、强平或其他历史能力显式标记，不能用模拟数据冒充真实。
 - 自动检查：go test ./...、go vet ./...、go build ./...、git diff --check；适用时 race、固定样本、断线/故障注入与资源测试。自动检查和真实接口/长时运行验收独立记录；当前全部未运行。
 - 退出：上述能力和资源验收有实际证据；更新 M02 文档及 Issue #3，公共进度/契约变更提交 M00 协调；不因文档完成、CI 或代码行数认定真实验收通过。
+
+## 2026-12-17 · V2.1 启动与接口探测工具
+
+状态：**实现中，真实验收未完成**。本节更新上面的历史启动状态，不删除原计划。Issue #1 已关闭，M00 正式验收完成；main 核对基线 `3415e687b3b118365b19a89e8b6b472536a2453d`（已包含部分 M01）。M01 最终验收与 M02 并行，M03 不提前集成。独立分支 `feature/m02-probe-v2.1`，不切换用户正在验收的工作树，不打开、不修改 M01 数据库、任务、guard 或公共领域契约。主入口 `cmd/gotrade` 保持不变。
+
+### 已核对的来源与能力口径
+
+- 旧项目只读参考：`1205fb3e3e822a6d0b0c5d9f78aea5745711a827` 的 `internal/realtime/quotes.go`。旧代码具有 raw/combined 解析、重连及过期处理，但只保留标记价且使用 float64；新实现使用 M00 Decimal，不能继承旧的后缀推断。
+- [Binance USD-M 市场 WS](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/market) / [公开 WS](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/public)：标记价、Ticker、强平、合约事件、K线、AggTrade 属于 market 路由；最优报价与深度属于 public 路由。部分流混合 UM/CM；`st=1` 表示 UM，`st=2` 排除 CM；缺失且没有当前活跃 exchangeInfo 精确对应时标记 unknown，禁止以 USDT/USDC 后缀视作证明。数组可能仅含变化项，不因缺少某 symbol 清空其状态。强平与合约信息流事件驱动，观察期没消息不等于不支持。
+- [REST 市场数据](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data) / [API 约束](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info)：接口、字段与权重以实际响应及文档核对。OI history 文档为最近约1个月且可能有本来无记录的区间，其他统计接口保留期各自验证。资金费率为比例、24h Ticker 涨跌字段为百分比；主动买卖并非开平仓。若匿名访问被要求认证，明确记录，不添加 API key。
+- [历史公开数据与校验和](https://github.com/binance/binance-public-data)：daily/monthly 文件存在性、缺口与修订独立于 REST 可得性。V2.1 仅检查指定日的 4 种 sidecar（交易/标记/指数 K线、聚合成交），不下载 ZIP、不宣称历史连续覆盖；V2.5 完整校验、读取与 manifest。
+
+### V2.1 第一批代码与字段矩阵
+
+`internal/market/schema.go` 实现 30 项候选能力（18 REST、8 WS、4 archive sidecar），逐字段声明 wire path、含义、类型、单位、必选/可空。具体以 `marketprobe` 的默认 JSON plan 为准。覆盖：
+
+| 范围 | 核心字段与限定 |
+|---|---|
+| 合约元数据 | symbol/contractType/status/baseAsset/quoteAsset/marginAsset；按 filterType 查 PRICE_FILTER.tickSize、LOT_SIZE.stepSize，不用数组索引猜测、不把 precision 当步长；rateLimits 单独读取 |
+| L1 | 标记/指数/费率、最后成交价、滚动24h统计、最优报价、观测强平及状态事件；事件时间和结算时间区分 |
+| L2 | K线 OHLCV/主动量/笔数/收盘标志；标记/指数K线忽略占位量；OI/历史 OI、多空比、taker ratio、basis、已结算资金费 |
+| L3 | AggTrade ID/首尾成交ID/maker 标志，深度 U/u/pu 与 snapshot lastUpdateId；本批不重建订单簿 |
+| 历史 | 指定日期 checksum sidecar 的 SHA256 格式与同名文件核对，仅证明 sidecar 被观察，不证明 ZIP 可读、内容完整或历史可用时间 |
+
+`internal/market/probe.go` 与 `cmd/marketprobe` 是独立诊断工具，不是常驻市场引擎。默认 dry run，不联网。显式 `-live` 后每 REST / archive GET 或 WS 握手间隔至少5秒，顺序运行，无自动重试或重定向；仅2组固定公开 route，8个流共享两次连接；HTTP/WS 单消息4MiB、单数组4096行、单WS最多4096帧、窗口1–30秒，archive sidecar 4KiB。访问保护 403/418/429/451、-1003/-1008、非成功 Retry-After 或观测 IP 权重达到300/min时停止后续请求。300 是本次保守停止线，不是 Binance 全平台限额；未提供权重头不代表无消耗。无 API key、无私有流、无下单、无 DB、无连续写盘。报告 stdout JSON + stderr 进度；用户可显式保存有限报告至忽略的 audit-output。真实报告值不提交。
+
+字段精确读取 M00 `domain.Decimal`，时间戳保留来源 UTC Unix ms 并验证毫秒量级，采样/连接/最新观察时刻分离。真实零保持零，缺失/null 为空，错误类型/非法精度显式标识。合约身份、覆盖、每行字段结构、CM排除及未知类型独立计数；`sample_valid` 仅表示本次收到的样本符合已声明结构，不等于完整、实时、业务准确或最终验收。无数据 `no_sample`、匿名权限、网络失败、字段不匹配、不执行分别报告。诊断工具不发布 MarketReader，也未实现缓存、恢复、共享生命周期、订单簿同步或历史重放；这些仍按 V2.2–V2.6 交付。
+
+### 本机隔离操作
+
+首次执行（不切换原目录分支）：
+
+```powershell
+git -C D:\Projects\go_trade_v2 fetch origin
+git -C D:\Projects\go_trade_v2 worktree add --track -b feature/m02-probe-v2.1 D:\Projects\go_trade_v2_m02 origin/feature/m02-probe-v2.1
+cd D:\Projects\go_trade_v2_m02
+go test ./...
+go vet ./...
+go build ./...
+go run ./cmd/marketprobe -scope all
+```
+
+首次 worktree 已存在则直接进入该独立目录执行 `git pull --ff-only`，不重复创建。默认 plan 中全部 not_run。仅在确认市场 REST/WS 访问预算充足、不影响正在运行的 M01（同出口须先协调，独立目录本身不隔离平台 IP 限额）时进行一次真实探测：
+
+```powershell
+New-Item -ItemType Directory -Force audit-output | Out-Null
+go run ./cmd/marketprobe -live -scope all -symbol BTCUSDT -archive-date 2026-12-14 -window 15s > audit-output/m02-v2.1-probe.json
+$LASTEXITCODE
+Get-Content audit-output/m02-v2.1-probe.json -Raw | ConvertFrom-Json | Select-Object -ExpandProperty results | Select-Object id,status,http_status,rows_observed,valid_rows,invalid_rows,um_rows,cm_excluded_rows,unique_um_symbols,reason | Format-Table -AutoSize
+```
+
+可以用 `-scope ws` 或 `-only mark_stream` 选择专项，但不能自动并发、连续重试或绕过保护。当前 M01 运行不需要用户立刻执行 live；先完成离线检查。
+
+### 测试与剩余验收
+
+- 专项自动测试覆盖精确十进制、毫秒单位、真正零/缺失、混合 UM/CM/未知市场、增量数组、合约过滤项、错误 HTTP/权重/响应上限、校验和侧文件、WS 合并帧、静默窗口、取消、CLI dry run 和参数校验。
+- Linux Go 1.25.0：独立下载且 SHA256 经官方记录校验；从 GitHub 读取并逐个核验 main 84 个文件 blob SHA。仅新增 M02 代码、测试、模块文档及 gorilla/websocket v1.5.3 锁定依赖；不修改其他模块与公共定义。
+- 实际网络采样、全仓库检查与下一步证据见本节下方结果记录。Windows / GitHub CI 与用户本机真实接口验收另行确认。D8 未通过，Issue #3 保持 Open。
+
+#### 真实探测记录（2026-12-17 UTC，隔离云端，非用户本机）
+
+一次完整匿名公开接口探测（21:45:08–21:47:33 UTC，BTCUSDT、archive date 2026-12-14、WS 窗口15s）：
+
+| 类别 | 实际观测 | 结论 |
+|---|---|---|
+| REST | 18/18 HTTP 200，全部声明字段结构合格；exchangeInfo 973 行、825 TRADING | 接口样本可读，非业务正确性/历史范围验收 |
+| 全市场标记价 | 15165 行，450 CM 排除，14715 UM，其中 14100 字段合格、615 异常；981 个显式 UM symbol，命中活跃 metadata 825 | 初测失败；981 不能当作活跃市场数，825 命中不意味着全部实时/字段合格 |
+| 全市场 Ticker | 2191 行，23 CM 排除，2168 UM 合格；543 活跃 symbol | 有效样本，变化数组非全量 |
+| 全市场 bookTicker | 1776 行，59 CM 排除，1717 UM 合格；738 活跃 symbol | 有效样本，非完整订单簿 |
+| 强平 | 1 条 UM 样本 | 仅观测事件 |
+| 合约信息 | 0 条事件 | 静默/未获样本；能力待验证，非 unsupported |
+| BTCUSDT K线 / AggTrade / Depth | 30 / 316 / 148 条合格样本 | 协议样本可读；未验收 K线回补、成交/深度序列连续性 |
+| Archive sidecar | 4/4 HTTP 200，格式及文件名相符 | 未下载实际 ZIP、未校验文件内容 |
+
+本轮未触发本工具停止线（部分统计接口无权重头）；进程退出1，因 mark_stream 字段异常，不记全量通过。随后使用新增逐字段计数及首个有界错误样本诊断：
+
+- 21:48:45–21:48:50 UTC 单测 exchangeInfo 再取973行，PRICE_FILTER.tickSize 和 LOT_SIZE.stepSize 全部有合法精确十进制；活跃仍825，观测 REQUEST_WEIGHT 告示2400/min（平台其他配额独立）。退出0。
+- 21:48:55–21:49:08 UTC 单测 mark_stream（10s）共9363行、270 CM 排除、9093 UM；8724 合格、369 不合格。逐字段确认唯一异常为可选下次资金结算时间 T=0，首次发生于 WAVESUSDT，其他声明字段没有类型错误。不可将零时间视作 epoch；只对可选资金结算时间 T/nextFundingTime 定义 source_zero_timestamp → missing/null，保留计数与来源原因，不推断永不结算；必填 E 等仍拒绝0，真实费率 r=0 保持数值0。新增回归测试。
+- 21:50:00–21:50:14 UTC 同一专项复测：10110行，300 CM 排除，9810 UM 全部字段合格，0 不合格，981 个显式 UM symbol；T 9400 时间值、410 来源零时间标记 missing，0 无效。HTTP upgrade 101，退出0。该专项不带 exchangeInfo，不能用它证明当前活跃覆盖。
+
+真实采样只保留计数及结构结论于文档，有限样本报告在本次隔离工作区 audit-output，不提交原始行情数据。初次全量探测是修复前探测器结果，修复后仅 exchangeInfo / mark_stream 专项复测，不冒充最终版本全量通过。尚缺：用户本机验收（M01 同 IP 预算需协调）、合约信息事件样本、历史实际档案和跨期覆盖、持续资源及断线恢复、M02 统一缓存/消费者契约。下一批 V2.2 应使用活跃合约元数据约束缓存，不将所有 st=1 数据直接计入活跃 universe，显式处理未上市/退市/未知与字段级新鲜度。V2.1 可进入下一批实施，但真实验收缺项持续追踪，D8 不关闭。
+
+自动检查记录（最终代码、Linux Go 1.25.0）：`go mod download`、`go mod verify`、`go test -mod=readonly ./...`、`go vet -mod=readonly ./...`、`go build -mod=readonly ./...` 均已完成并通过；M02 专项 `go test -race -cover ./internal/market ./cmd/marketprobe` 通过（71.7% / 60.0%），gofmt 与 staged diff 检查通过。全仓库 race 已启动，尚待最终退出结果，随后以 Issue #3/CI 记录为准；未把其当成通过。Windows CI 与用户本机验证待完成。
