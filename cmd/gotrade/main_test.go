@@ -22,3 +22,22 @@ func TestRun(t *testing.T) {
 		t.Fatal("unsafe configuration accepted")
 	}
 }
+
+func TestM01DeepRequiresExplicitLiveAndValidArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"m01", "deep-tick", "does-not-exist.db", "binance_copy"},
+		{"m01", "dispatch", "does-not-exist.db", "binance_copy", "5", "3"},
+		{"m01", "worker", "does-not-exist.db", "911quant", "5", "3", "1h"},
+		{"m01", "takeover-source", "does-not-exist.db", "old", "911quant"},
+		{"m01", "deep-enqueue", "does-not-exist.db", "id", "binance_copy", "subject", "orders"},
+	} {
+		var out, err bytes.Buffer
+		if code := run(args, &out, &err, nil); code != 1 || strings.Contains(err.String(), "not an M01 runtime database") {
+			t.Fatalf("%v code=%d: %s", args, code, err.String())
+		}
+	}
+	var out, err bytes.Buffer
+	if code := run([]string{"m01", "-help"}, &out, &err, nil); code != 0 || !strings.Contains(out.String(), "m01 worker") || !strings.Contains(out.String(), "deep-audit") {
+		t.Fatal(code, out.String(), err.String())
+	}
+}

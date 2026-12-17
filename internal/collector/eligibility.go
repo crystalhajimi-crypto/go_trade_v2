@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
 
 type Member struct {
@@ -44,6 +45,13 @@ func fresh(at *int64, now int64, p Policy) bool {
 	return at != nil && now >= *at && now-*at <= p.MaxGap.Milliseconds()
 }
 
+// Independent provisional radar freshness is deliberately shorter than the
+// Binance comparable ranking gap; an observed list is not a proof of activity
+// throughout the interval.
+func radarFresh(at *int64, now int64) bool {
+	return at != nil && now >= *at && now-*at <= (30*time.Minute).Milliseconds()
+}
+
 type Authorization struct {
 	Historical             bool
 	Activity               string
@@ -61,9 +69,13 @@ func authorization(ctx context.Context, q queryer, source, id, capability string
 		return out, nil
 	}
 	switch capability {
-	case "detail", "orders", "positions", "copiers":
+	case "detail", "orders", "positions", "copiers", "funds", "traders", "events", "history", "trader_detail":
 	default:
 		out.Reason = "unsupported_capability"
+		return out, nil
+	}
+	if source == Radar && id == "" && (capability == "traders" || capability == "events" || capability == "history") {
+		out.Allowed, out.Reason = true, "radar_source_discovery_only"
 		return out, nil
 	}
 	m, err := scanMember(q.QueryRowContext(ctx, memberSelect+" WHERE source=? AND source_id=?", source, id))
@@ -79,8 +91,29 @@ func authorization(ctx context.Context, q queryer, source, id, capability string
 		out.Reason = m.Qualification
 		return out, nil
 	}
-	if source != Binance {
+	if source == Radar {
 		out.Reason = "independent_source_activity_not_confirmed"
+		if capability != "trader_detail" && capability != "detail" && capability != "funds" && capability != "positions" {
+			return out, nil
+		}
+		var present, healthy bool
+		var observed *int64
+		err := q.QueryRowContext(ctx, `SELECT a.present,s.healthy,s.observed_ms FROM m01_radar_activity a JOIN m01_radar_status s ON s.id=1 AND s.request_id=a.request_id WHERE a.source_id=?`, id).Scan(&present, &healthy, &observed)
+		if errors.Is(err, sql.ErrNoRows) {
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+		if present && healthy && radarFresh(observed, now) {
+			out.Allowed = true
+			out.Activity = "core"
+			out.Reason = "radar_current_list_observed"
+		}
+		return out, nil
+	}
+	if source != Binance || (capability != "detail" && capability != "funds" && capability != "orders" && capability != "positions" && capability != "copiers") {
+		out.Reason = "unsupported_capability"
 		return out, nil
 	}
 	var healthy bool
