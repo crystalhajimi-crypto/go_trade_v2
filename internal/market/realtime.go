@@ -122,6 +122,8 @@ type Engine struct {
 	clock                  domain.Clock
 	budgetBytes            int64
 	l2Reserve              int64
+	l3Reserve              int64
+	l3                     *L3
 	l2                     *L2
 	maxSymbols             int
 	catalogAt              time.Time
@@ -688,7 +690,7 @@ func (e *Engine) Status() EngineStatus {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.clock.Now()
-	s := EngineStatus{Running: e.running, CatalogRefreshFailures: e.catalogRefreshFailures, AcceptedByDataset: make(map[Dataset]uint64, len(e.accepted)), CatalogAt: timestamp(e.catalogAt), CatalogReady: e.catalogReady(now), Symbols: len(e.entries), Subscriptions: len(e.subs), CacheBudgetBytes: e.budgetBytes, ReservedBytes: e.l2Reserve + int64(len(e.entries)*symbolReserve+len(e.subs)*readerReserve), MaxSymbols: e.maxSymbols, Market: e.routes[0], Public: e.routes[1], Fresh: map[Dataset]int{Mark: 0, Ticker: 0, Book: 0, Liquidation: 0}}
+	s := EngineStatus{Running: e.running, CatalogRefreshFailures: e.catalogRefreshFailures, AcceptedByDataset: make(map[Dataset]uint64, len(e.accepted)), CatalogAt: timestamp(e.catalogAt), CatalogReady: e.catalogReady(now), Symbols: len(e.entries), Subscriptions: len(e.subs), CacheBudgetBytes: e.budgetBytes, ReservedBytes: e.l2Reserve + e.l3Reserve + int64(len(e.entries)*symbolReserve+len(e.subs)*readerReserve), MaxSymbols: e.maxSymbols, Market: e.routes[0], Public: e.routes[1], Fresh: map[Dataset]int{Mark: 0, Ticker: 0, Book: 0, Liquidation: 0}}
 	for d, count := range e.accepted {
 		s.AcceptedByDataset[d] = count
 	}

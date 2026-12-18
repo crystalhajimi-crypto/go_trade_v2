@@ -290,3 +290,43 @@ go run ./cmd/marketengine -symbols BTCUSDT -stats
 ```
 
 默认仍 live=false、status=not_run；L2 target_count/subscriptions/connections/rest_requests 均0。启用 L2 参数只创建计划与逻辑预算，不打开网络、不写库。只有 M01 测试负责人/00 总控协调共享 IP 预算后才明确添加 -live；本批不要求用户本机真实联网，Issue #3 保持 Open。
+
+## 2026-12-18 · V2.4 L3 聚合成交与有界订单簿（代码交付，真实持续验收未完成）
+
+V2.3 基线 6d4a00d：用户 Windows 独立工作树拉取成功，11 个测试包均 ok，vet/build 未显示错误，`-symbols BTCUSDT -stats` 离线输出 live=false、status=not_run、9 MiB L2 逻辑预留，0 实际目标/订阅/连接/REST。GitHub push CI 50172608962、PR CI 50172619319 均 success。该结果不替代 V2.3 共享 IP 保护停止后的真实连续运行验收。
+
+### 本批能力及数据口径
+
+| 功能 | 实际实现及约束 |
+|---|---|
+| L3 共享引擎 | Engine.EnableL3(1–4)；L3.Subscribe(AggregateFlow / DepthBook)、Updates、Close、ReadFlow、ReadDepth、Status。按品种/能力引用计数，同一能力的消费者共用同一缓存与上线的 combined WS。目标集合变更重建相应单条连接，另一能力不受影响。最后句柄释放清缓存并关闭已无目标的连接；合约身份变化/失效及时拒绝读并释放。 |
+| 成交 | /market/stream symbol@aggTrade，保留最新已接受聚合成交 ID、首尾原始 ID、价量、maker、源交易/事件时间以及可用时间。m=true 表示买方为 maker，即观测到主动卖；反之主动买。精确十进制 base 和 quote 量；不是订单数、开平仓、资金净流或完整市场。 |
+| Delta / CVD | 固定 60 个 1min 槽，按 trade time 聚合收到的事件；同聚合 ID 不重复累计；发现连续 ID/时间缺口或冲突、断开或重新配置，明确丢弃旧段；新数据建立新段基线。CVD 仅为当前观测段的 buy_base−sell_base 累计，段号/起点和 partial=true 明示。未观测时间桶不补零；最新事件超过 10s 判 stale，不返回旧 CVD；as_of 早于实际发布或未来不返回当前值。 |
+| 深度 | /public/stream symbol@depth@100ms，先缓冲后由单一 REST worker 获取 /fapi/v1/depth?limit=1000；首条满足 U ≤ lastUpdateId ≤ u，后续 pu=前一 u，旧序列丢弃，同最新 ID 冲突则失效。绝对数量覆盖、零量删档、交叉/空簿/溢出/断档立即失效。只有成功对齐才发布。快照、连接、目标 epoch 隔离，旧请求不复活已释放目标。 |
+| 深度覆盖 | 仅保留初始快照已知价格边界内数据，最多每侧 2000 档；上游更深未见档位不可推断。查询每侧 1–1000 档，按价格精确排序，档位不足显式提示 insufficient_known_price_coverage，partial=true 始终表示非完整市场深度。事件超过 5s stale；未对齐/未就绪/未来 as_of 不返回盘口。 |
+| 资源与背压 | 4 目标上限、每目标 12 MiB 逻辑预算、512 消费者槽共1 MiB；深度待衔接缓冲上限128事件及8192价位变更；超限丢旧基线并重新同步，非逐帧无界消费队列。每句柄通知缓冲1合并；保留最近成交而非无限逐笔历史。L1/L2/L3 合计从 M00 市场缓存配置预算扣减，不是进程 RSS 硬上限。 |
+| 网络与保护 | L3最多2条共享专项WS，加上 L1 两条、可选 L2 一条；快照重试每目标至少30s，全部复用 liveSource 全局5s请求节奏及保守IP权重停止线、HTTP/WS保护，停止不绕过预算。CLI 为减少联调负载，-l3 与 -stats 互斥且与默认 L2 目标模式分开；程序内可同时 EnableL2/EnableL3，共享总体预算。 |
+| 持久化 | 无连续行情、订单簿或成交写库/快照文件；不改 M00 公共契约、M01数据库/任务/限流或其他模块。L3 内部接口尚不是跨模块正式公共契约。 |
+
+接口依据：Binance [USD-M aggregate trade streams](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/market)、[public depth streams](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/public)、[order book reconstruction](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/websocket-market-streams/How-to-manage-a-local-order-book-correctly)，2026-12-18 核对。只使用公开接口；保险基金/ADL 不属于该聚合成交流；不声称 aggTrade ID 连续即完整真实交易活动。连续 ID 检查是保守缺口检测策略；实际频率、延迟、断线与覆盖仍需实盘证据。
+
+### 验证与后续
+
+本批新测试使用固定精确样本、受控时钟、localhost mock REST/WS，不会访问交易所。覆盖：主动方向、精确 Delta/CVD、重复与冲突、段复位、可用时间/未来/过期、快照前不发布、首条序列衔接、绝对量及零量删除、覆盖边界、pu 缺口及重建、交叉簿、缓存容量、共享/释放与旧租约、HTTP快照查询、配额触发全引擎停止、CLI 默认离线参数验证。新增 V2.4 的真实交易所长时验证未执行（M01 同一出口仍需协调，V2.3 触发过保守停止线）。实际深度高吞吐性能、不同品种/极端行情、跨重连稳定性仍待验收；不得将本地测试等同于生产通过。
+
+Linux Go 1.25.0 最终代码：全仓 11 包 test/cover、vet、build、依赖校验、格式、staged diff 和 M02 market/marketengine race 均通过；market 覆盖率 80.7%，marketengine 31.6%。录入本节时全仓 race 尚在运行，GitHub 新 CI 与用户 Windows 回归待确认。离线 CLI 实际返回 not_run/live=false，单目标容量逻辑预留 13,631,488 B（13 MiB），0 连接/目标/请求/保护停止。自动测试使用模拟数据，不声明真实 L3 行情完成。
+
+Windows 独立工作树集中回归：
+
+```powershell
+cd D:\Projects\go_trade_v2_m02
+git branch --show-current
+git pull --ff-only
+git log -1 --oneline
+go test ./...
+go vet ./...
+go build ./...
+go run ./cmd/marketengine -symbols BTCUSDT -l3
+```
+
+预期仅 dry-run：requested_l3=true、live=false、status=not_run、l3_final.target_count=0、flow/depth.connections=0、rest_requests=0。不要添加 -live，直至 00/M01 协调出口预算；不要求切换 M01 分支或数据库。下一批 V2.5 按需历史获取、校验及临时文件清理；Issue #3 持续 Open，不认定 D8 完成。

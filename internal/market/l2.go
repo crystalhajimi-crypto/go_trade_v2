@@ -108,7 +108,7 @@ func (e *Engine) EnableL2(maxTargets int) (*L2, error) {
 		return nil, fmt.Errorf("L2 must be enabled once before engine run; targets 1–%d", l2MaxTargets)
 	}
 	reserve := int64(maxTargets*l2ReservePerTarget + readerLimit*readerReserve)
-	remaining := e.budgetBytes - reserve - readerReserve*readerLimit
+	remaining := e.budgetBytes - e.l3Reserve - reserve - readerReserve*readerLimit
 	if remaining < symbolReserve {
 		return nil, fmt.Errorf("combined L1/L2 logical cache budget too small")
 	}

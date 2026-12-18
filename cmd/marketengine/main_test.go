@@ -47,3 +47,24 @@ func TestL2DryRunAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestL3DryRunAndValidation(t *testing.T) {
+	var out, stderr bytes.Buffer
+	if c := run(context.Background(), []string{"-symbols", "BTCUSDT", "-l3"}, &out, &stderr); c != 0 {
+		t.Fatal(c, stderr.String())
+	}
+	var r report
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Live || r.Status != "not_run" || r.L2Final != nil || r.L3Final == nil || r.L3Final.RESTRequests != 0 || r.L3Final.Flow.Connections != 0 || r.L3Final.Depth.Connections != 0 || r.L3Final.TargetCount != 0 || r.Final.ReservedBytes != 13<<20 {
+		t.Fatal(r)
+	}
+	for _, args := range [][]string{{"-l3"}, {"-l3", "-symbols", "BTCUSDT", "-stats"}, {"-l3", "-symbols", "A,B,C,D,E"}} {
+		out.Reset()
+		stderr.Reset()
+		if c := run(context.Background(), args, &out, &stderr); c != 2 {
+			t.Fatal(args, c, stderr.String())
+		}
+	}
+}
