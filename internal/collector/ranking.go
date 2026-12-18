@@ -373,11 +373,15 @@ func (s *Store) storeResult(ctx context.Context, l lease, r reservation, respons
 }
 
 func verifiedRankSet(ctx context.Context, tx *sql.Tx, id string) (map[string]int, error) {
+	return verifiedRankPrefix(ctx, tx, id, Pages)
+}
+
+func verifiedRankPrefix(ctx context.Context, tx queryer, id string, pages int) (map[string]int, error) {
 	var pageCount int
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM m01_rank_page WHERE job_id=?", id).Scan(&pageCount); err != nil {
 		return nil, err
 	}
-	if pageCount != Pages {
+	if pages < 0 || pages > Pages || pageCount != pages {
 		return nil, fmt.Errorf("incomplete ranking page evidence")
 	}
 	out := make(map[string]int, Top)
@@ -388,7 +392,7 @@ func verifiedRankSet(ctx context.Context, tx *sql.Tx, id string) (map[string]int
 	}
 	allSeen := make(map[string]bool, Pages*PageSize)
 	var lastObserved int64
-	for page := 1; page <= Pages; page++ {
+	for page := 1; page <= pages; page++ {
 		var raw, request []byte
 		var hash string
 		var observed int64
@@ -459,7 +463,7 @@ AND r.source='binance_copy' AND r.endpoint='ranking' AND r.outcome='success' AND
 			return nil, fmt.Errorf("ranking item coverage mismatch")
 		}
 	}
-	if len(out) != Top {
+	if len(out) != min(Top, pages*PageSize) {
 		return nil, fmt.Errorf("incomplete ranking")
 	}
 	return out, nil
