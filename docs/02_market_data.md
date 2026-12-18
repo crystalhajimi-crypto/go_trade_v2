@@ -330,3 +330,43 @@ go run ./cmd/marketengine -symbols BTCUSDT -l3
 ```
 
 预期仅 dry-run：requested_l3=true、live=false、status=not_run、l3_final.target_count=0、flow/depth.connections=0、rest_requests=0。不要添加 -live，直至 00/M01 协调出口预算；不要求切换 M01 分支或数据库。下一批 V2.5 按需历史获取、校验及临时文件清理；Issue #3 持续 Open，不认定 D8 完成。
+
+## 2026-12-18 · V2.5 按需历史读取器、验证 manifest 与临时文件生命周期（实现交付）
+
+V2.4 基线 1bd49f5：用户 Windows M02 独立工作树成功 fast-forward，全部11包 test 均 ok，vet/build 未显示报错；`-symbols BTCUSDT -l3` 离线 requested_l3=true、live=false、status=not_run、13,631,488 B（13 MiB）逻辑预留，目标/订阅/连接/REST/保护停止均0。GitHub [push CI 50265079411](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/50265079411) 与 [PR CI 50265086569](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/50265086569) 均 success，包含两平台基础回归和 Linux race。V2.4 真实持续运行仍未通过验收。
+
+### V2.5 实现范围及保守边界
+
+| 能力 | 实际实现与限制 |
+|---|---|
+| 数据集 | Binance USD-M 日归档：trade_klines（1m 成交K线，复用 Candle/OHLCV）、mark_klines（1m 标记价格）、index_klines（1m 指数价格，标识为 pair）、agg_trades（聚合成交）。标记/指数仅输出 OHLC 与时间，不把占位量价/笔数当作真实零。聚合成交保留聚合/首尾原成交ID、交易时间、精确价格数量、maker；不是全市场逐笔成交。 |
+| 区间计划 | UTC 半开 [start,end)，分钟对齐，允许日内截取；archive 仅已结束 UTC 日期，不推测当天文件可用。每次最多366个日块，按日期升序；可按调用者需求进一步分段。1m 是第一版历史K线基础周期，更高周期需基于完整组成及真实可用性另行聚合。未设置历史合约生命周期字段，不拿当前活跃目录过滤历史归档、也不由后缀猜测合约类型。 |
+| 下载校验 | 固定 data.binance.vision/data/futures/um/daily 路由；先获取同名 .CHECKSUM，要求明确文件名与 SHA-256；流式 ZIP 下载并验证哈希，验证单 CSV 条目、非加密普通文件、非ZIP64单卷及有界中央目录；不解压到磁盘。扫描完整 CSV 至 EOF 验证 ZIP CRC、行结构及全部时间分区；两遍读取，整日通过验证后才向消费者输出该日指定范围。空/缺失/重复、逆序、跨日冲突以及超限分别显式处理，不用失败源数据替换已有事实。 |
+| REST | 显式 source=rest，仅上述三类 1m 已收盘 K线，每日块最多1440根，按 startTime/endTime（独占end减1ms）/limit；先核对当前 USD-M 精确 symbol/pair，拒绝无法确认的合约，避免迁移后 REST 接口兼容 CM 时混用。响应 SHA-256 用于追溯，不冒充提供方文件校验和；4MiB 响应上限，JSON 结构/边界/顺序校验。不自动以 REST 替代缺失/校验失败归档。 |
+| 缺口/质量 | K线按请求的全部分钟槽检查首尾和内部缺口；无有效槽不补0。aggTrade 行按 ID/交易时间单调，跨相邻日检测 ID 跳跃或冲突；未见交易的区间未知。即使无 ID 跳跃也仅标 observed，而非证明市场完整。缺少归档404标 missing 并继续其他日，最终 incomplete/ErrGap；校验/身份/乱序/保护失败直接停。合法但有缺口的日可输出已观测行，块包含 part_status 和 part_gap_count；消费者必须检查最终 manifest，不能把先前成功日或部分行当成完整输入。 |
+| 时钟与回放 | 源交易时间/收盘时间与实际下载、验证、发布时刻分离。source_time（来源发布时刻）未知，保持 null；available_at 为完整源块验证后实际可用时刻。可选 as_of 门控，早于实际验证时刻时拒绝向回调输出数据；未声明 as_of 是现时回顾研究读取，不提供虚拟历史可用时间或可直接做历史决策的证明。M07 的模拟历史信息可用性政策由00/M07协调，不能擅自回填。 |
+| 读取与 manifest | market.NewHistoryReader / Plan / Read(ctx, request, callback)。同步回调每批最多512行、无后台积压队列；一次按日处理，最多20M源行/日、16KiB行限制。返回来源与区间、URL、实际来源大小/哈希、校验状态、行数、缺口计数及至多32个样本/日、首尾ID/事件时间、观察和可用时间、请求次数、资源峰值及清理状态。CLI markethistory 只输出 JSON manifest/计划，不输出原始连续历史数据或自动写入数据库；调用方可按既定证据策略持久化必要 manifest。 |
+| 资源/清理 | 复用 M00 HistoryTempMiB（默认2048MiB），一个配置工作区同一时间只允许一个读任务，单日下载逐块释放；压缩文件实际写入不超预算，压缩+声明解压大小检查且流式验证实际解压/CRC；超限拒绝，不放宽预算。8MiB/s 初始下载读取节奏、独立请求超时、5s 请求起始间隔；REST 使用现有 liveSource 的 HTTP/来源错误与保守权重保护。命中保护停止当前 reader，既不重试也不换出口。archive 同样检查 HTTP 保护。不同进程/不同自定义根目录不是同一全机预算器，生产配置必须统一根目录及共享 IP 协调。 |
+| 工作区安全 | 默认 cache/gotrade-market-history-v25；os.Root + OS 独占文件锁（Windows LockFileEx、Linux flock；不支持锁的平台拒绝执行）。只管理固定 archive.zip.part 与独立持久空 owner.lock；不递归删除、不清理其他文件、不删除活动目录。成功、失败、取消均清理当前 scratch；异常退出后下一次持锁操作识别有 lock sentinel 的遗留普通文件；无标记文件、不合规目录/链接拒绝。显式 -cleanup 可离线恢复孤儿。 |
+| 禁止伪造 | 历史深度、完整强平、可精确重建的历史订单簿、聚合成交 REST 无限回补、长期 OI/多空比/资金费历史读取、历史合约生命周期及月归档本批未实现，明确 unsupported；L2 有限统计不等于完整历史数据。M01、M00 公共契约和 main 不改，未引入新依赖版本或持续行情持久化。 |
+
+官方字段参考：[Binance public data](https://github.com/binance/binance-public-data)（USD-M Klines、AggTrades、CHECKSUM 格式）；[USD-M market REST](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data)（K线边界/上限及 index pair）。2026-12-18 核对。V2.1 仅真实确认四类 sidecar；本批没有新的真实交易所下载，ZIP/CRC/字段实测覆盖仍需后续验收。不能用模拟的归档或计划 URL 宣称真实文件存在。
+
+### 自动验证及本机回归
+
+新增固定样本与 localhost 模拟：完整1440根精确1m、512/512/416块、部分分钟缺口、价格专属字段、跨日 aggTrade ID 缺口、重复冲突、源区间越界、严格 as_of、文件名/哈希/CRC/条目/行长检查、压缩与展开超预算、请求取消、404、保护停止及后续拒绝、消费者取消、锁竞争、孤儿恢复、拒绝非自有文件、REST 精确查询和目录验证、CLI dry-run 无磁盘与网络副作用。Linux 最终 M02 反复测试及 race/cover 通过（market 81.0%、markethistory 65.4%），Windows amd64 交叉编译通过（不是 Windows 实际执行）。全仓 test/vet/build/依赖校验已通过，提交时全仓 race/新 CI 以实际结果另记。
+
+Windows 工作树集中更新和离线计划（**不是实际下载**）：
+
+```powershell
+cd D:\Projects\go_trade_v2_m02
+git branch --show-current
+git pull --ff-only
+git log -1 --oneline
+go test ./...
+go vet ./...
+go build ./...
+go run ./cmd/markethistory -symbol BTCUSDT -dataset trade_klines -start 2026-12-14 -end 2026-12-16
+```
+
+预期两个 UTC 日块（12-14、12-15，end独占）、status=not_run、temp_budget_bytes=2147483648（默认配置）、peak_logical_temp_bytes=0、requests=0、emitted_rows=0、parts=[]。dry-run 不创建临时目录且 temp_clean=false 表示没有检查文件系统，不是清理失败。可分别替换 dataset 为 mark_klines / index_klines / agg_trades 验证计划。显式 -cleanup 才会尝试持锁清理孤儿；M01 在共享出口验收时**不要添加 -fetch 或启动任何 -live**，只有00/M01协调预算后进行受控真实历史下载及持续行情测试。Issue #3 保持 Open；下一批 V2.6 为集成、跨模块适配证据、受控真实网络/资源/故障恢复及 D8 集中验收，不能将代码与离线回归等同正式验收。
