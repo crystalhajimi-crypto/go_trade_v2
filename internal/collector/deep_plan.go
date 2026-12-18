@@ -510,12 +510,19 @@ type WorkerResult struct {
 
 // Only durable transient failures may wait out an existing finite cooldown.
 // Unknown requests, access restrictions and storage/ownership failures stop.
-func (s *Store) workerCooldown(ctx context.Context, source string, result DispatchResult) (int64, error) {
+func (s *Store) workerCooldown(ctx context.Context, source string, result DispatchResult, dispatchErr error) (int64, error) {
 	var id string
 	rank := result.Ranking != nil && result.Ranking.State == "failed"
 	if rank {
 		id = result.Ranking.ID
 	} else if result.Deep != nil && result.Deep.Job != nil && result.Deep.Job.State == "failed" {
+		// A failed job snapshot is not enough: only the typed error emitted
+		// after successful durable settlement may be isolated here.
+		failure, ok := dispatchErr.(*deepJobFailure)
+		if !ok || failure.jobID != result.Deep.Job.ID || failure.reason != result.Deep.Job.Reason ||
+			result.Deep.Job.Source != source || result.Deep.Reason != failure.reason {
+			return 0, nil
+		}
 		id = result.Deep.Job.ID
 	}
 	if id == "" {
@@ -533,7 +540,7 @@ func (s *Store) workerCooldown(ctx context.Context, source string, result Dispat
 		var transient bool
 		q := "SELECT EXISTS(SELECT 1 FROM m01_request r WHERE r.source=? AND r.job_id=? AND r.id=? AND r.outcome='failed' AND (r.reason IN ('cross_page_order_drift','cross_page_identity_duplicate','reported_total_changed') OR r.http_status=429 OR r.http_status BETWEEN 500 AND 599 OR (r.http_status=0 AND r.reason='transport_error')))"
 		if !rank {
-			q = "SELECT EXISTS(SELECT 1 FROM m01_request r JOIN m01_deep_attempt a ON a.request_id=r.id WHERE r.source=? AND a.job_id=? AND r.id=? AND r.outcome='failed' AND (r.http_status=429 OR r.http_status BETWEEN 500 AND 599 OR (r.http_status=0 AND r.reason='transport_error')))"
+			q = "SELECT EXISTS(SELECT 1 FROM m01_request r JOIN m01_deep_attempt a ON a.request_id=r.id WHERE r.source=? AND a.job_id=? AND r.id=? AND r.outcome='failed' AND (r.http_status=429 OR r.http_status BETWEEN 500 AND 599 OR (r.http_status=0 AND r.reason='transport_error') OR (r.source='binance_copy' AND r.http_status=200 AND r.reason='cross_page_duplicate' AND EXISTS(SELECT 1 FROM m01_payload p WHERE p.hash=r.response_hash) AND EXISTS(SELECT 1 FROM m01_deep_gap g WHERE g.job_id=a.job_id AND g.reason=r.reason))))"
 		}
 		if err := c.QueryRowContext(ctx, q, source, id, g.seal).Scan(&transient); err != nil {
 			return err
@@ -612,7 +619,7 @@ func (s *Store) RunWorker(ctx context.Context, source string, limit, budget int,
 			}
 			var deferred *WaitError
 			if !errors.As(err, &deferred) {
-				until, checkErr := s.workerCooldown(ctx, source, result)
+				until, checkErr := s.workerCooldown(ctx, source, result, err)
 				if checkErr != nil || until == 0 {
 					out.FinishedMS = s.clock.Now().UnixMilli()
 					return out, errors.Join(err, checkErr)

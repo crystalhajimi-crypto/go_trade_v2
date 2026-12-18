@@ -152,6 +152,18 @@ func (s *Store) confirmDeep(ctx context.Context, l lease, r deepReservation) err
 
 // All deep requests are issued by this page-level dispatcher, not by query,
 // enqueue, plan, pause/resume, or individual endpoint helpers.
+// deepJobFailure is emitted only after commitDeep and the terminal job read
+// have both succeeded. A storage, lease or reservation error must not be
+// mistaken for a recoverable upstream pagination failure.
+type deepJobFailure struct {
+	jobID  string
+	reason string
+}
+
+func (e *deepJobFailure) Error() string {
+	return fmt.Sprintf("deep job failed: %s", e.reason)
+}
+
 type DeepTick struct {
 	Job    *DeepJob
 	Reason string
@@ -218,7 +230,7 @@ func (s *Store) deepOnce(ctx context.Context, source string, send deepSender) (D
 		return out, errors.Join(err, readErr)
 	}
 	if current.State == "failed" {
-		return out, fmt.Errorf("deep job failed: %s", current.Reason)
+		return out, &deepJobFailure{jobID: current.ID, reason: current.Reason}
 	}
 	return out, nil
 }

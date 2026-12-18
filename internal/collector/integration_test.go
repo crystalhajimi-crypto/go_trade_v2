@@ -3,11 +3,15 @@ package collector
 import (
 	"context"
 	"database/sql"
-	"github.com/crystalhajimi-crypto/go_trade_v2/internal/storage"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/crystalhajimi-crypto/go_trade_v2/internal/storage"
 )
 
 func TestRuntimeAuditAndOfflineRestore(t *testing.T) {
@@ -74,12 +78,13 @@ func TestWorkerFiniteCooldownAndSample(t *testing.T) {
 	if err == nil || x.Job == nil || x.Job.State != "failed" {
 		t.Fatalf("%+v %v", x, err)
 	}
-	until, err := s.workerCooldown(ctx, Radar, DispatchResult{Deep: &x})
+	failure := err
+	until, err := s.workerCooldown(ctx, Radar, DispatchResult{Deep: &x}, failure)
 	if err != nil || until <= c.Now().UnixMilli() {
 		t.Fatalf("cooldown %d %v", until, err)
 	}
 	advance(t, c, time.Duration(until-c.Now().UnixMilli()+1)*time.Millisecond)
-	until, err = s.workerCooldown(ctx, Radar, DispatchResult{Deep: &x})
+	until, err = s.workerCooldown(ctx, Radar, DispatchResult{Deep: &x}, failure)
 	if err != nil || until != 0 {
 		t.Fatalf("expired cooldown %d %v", until, err)
 	}
@@ -109,5 +114,93 @@ func TestRuntimeAuditMissingPathAndBudgetTamper(t *testing.T) {
 	a, err := AuditRuntime(ctx, s.path, "", c)
 	if err == nil || a.Issues["interval"] == 0 {
 		t.Fatalf("budget ledger tamper not detected %+v %v", a, err)
+	}
+}
+
+func TestWorkerIsolatesCrossPageDuplicate(t *testing.T) {
+	ctx := context.Background()
+	s, c, _ := setupDeep(t)
+	queue(t, s, DeepSpec{ID: "duplicate-copiers", Source: Binance, SourceID: "id-0001", Endpoint: "copiers", Budget: 3})
+	// A complete first page followed by an otherwise valid last page that
+	// repeats a logical ID simulates mutable upstream page membership.
+	var rows []string
+	for i := 0; i < 30; i++ {
+		rows = append(rows, fmt.Sprintf("{\"copyPortfolioId\":\"copier-%02d\"}", i))
+	}
+	first := "{\"code\":\"000000\",\"success\":true,\"data\":{\"total\":31,\"list\":[" + strings.Join(rows, ",") + "]}}"
+	j := tick(t, s, Binance, fixtureHTTP(first))
+	if j.State != "pending" || j.Page != 2 || j.RowCount != 30 {
+		t.Fatal(j)
+	}
+	advance(t, c, 8*time.Second)
+	raw := `{"code":"000000","success":true,"data":{"total":31,"list":[{"copyPortfolioId":"copier-00"}]}}`
+	x, failure := s.deepOnce(ctx, Binance, fixtureHTTP(raw))
+	if failure == nil || x.Job == nil || x.Job.State != "failed" || x.Reason != "cross_page_duplicate" ||
+		x.Job.Used != 2 || x.Job.Page != 2 || x.Job.RowCount != 30 {
+		t.Fatalf("duplicate settlement %+v %v", x, failure)
+	}
+	a, err := s.AuditDeep(ctx, x.Job.ID)
+	if err != nil || a.GapReason == nil || *a.GapReason != x.Reason || a.Attempts != 2 ||
+		a.SuccessfulPages != 1 || a.VerifiedObservations != 30 {
+		t.Fatalf("duplicate evidence %+v %v", a, err)
+	}
+	if countRows(t, s, "SELECT count(*) FROM m01_payload WHERE hash=?", digest([]byte(raw))) != 1 ||
+		countRows(t, s, "SELECT count(*) FROM m01_deep_watermark WHERE source_id='id-0001' AND endpoint='copiers'") != 0 {
+		t.Fatal("missing failed payload or invented watermark")
+	}
+	result := DispatchResult{Deep: &x, Reason: x.Reason}
+	until, err := s.workerCooldown(ctx, Binance, result, failure)
+	if err != nil || until <= c.Now().UnixMilli() {
+		t.Fatalf("duplicate should isolate with existing cooldown: %d %v", until, err)
+	}
+	if got, err := s.workerCooldown(ctx, Binance, result, errors.New("storage failure")); err != nil || got != 0 {
+		t.Fatalf("storage error incorrectly recoverable: %d %v", got, err)
+	}
+	if got, err := s.workerCooldown(ctx, Radar, result, failure); err != nil || got != 0 {
+		t.Fatalf("wrong source incorrectly recoverable: %d %v", got, err)
+	}
+	// A blocked guard must not be treated as a recoverable
+	// settled pagination failure, even if the returned job looks identical.
+	err = s.db.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE m01_guard SET blocked=1 WHERE source=?", Binance)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.workerCooldown(ctx, Binance, result, failure); err != nil || got != 0 {
+		t.Fatalf("blocked guard incorrectly recoverable: %d %v", got, err)
+	}
+	err = s.db.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE m01_guard SET blocked=0 WHERE source=?", Binance)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue(t, s, DeepSpec{ID: "next-detail", Source: Binance, SourceID: "id-0002", Endpoint: "detail", Budget: 1})
+	calls := 0
+	before := countRows(t, s, "SELECT count(*) FROM m01_request WHERE source=?", Binance)
+	// A subsequent dispatch before the cooldown cannot send.
+	if _, err := s.deepOnce(ctx, Binance, func(context.Context, deepHTTP) response { calls++; return response{} }); err != nil || calls != 0 {
+		t.Fatalf("cooldown bypassed: %d %v", calls, err)
+	}
+	if countRows(t, s, "SELECT count(*) FROM m01_request WHERE source=?", Binance) != before {
+		t.Fatal("cooldown consumed another request")
+	}
+	advance(t, c, time.Duration(until-c.Now().UnixMilli()+1)*time.Millisecond)
+	next := tick(t, s, Binance, fixtureHTTP(`{"success":true,"code":"000000","data":{"leadPortfolioId":"id-0002","marginBalance":"1"}}`))
+	if next.ID != "next-detail" || next.State != "complete" {
+		t.Fatal(next)
+	}
+	original, err := s.DeepJob(ctx, x.Job.ID)
+	if err != nil || original.State != "failed" || original.Used != 2 ||
+		countRows(t, s, "SELECT count(*) FROM m01_request WHERE source=?", Binance) != before+1 {
+		t.Fatalf("failed job retried or ledger changed: %+v %v", original, err)
+	}
+	audit, err := AuditRuntime(ctx, s.path, "", c)
+	if err != nil || !audit.Complete || !audit.Quiescent || audit.Guards[Binance].BudgetViolations != 0 ||
+		audit.Guards[Binance].IntervalViolations != 0 || audit.Guards[Binance].UnknownRequests != 0 {
+		t.Fatalf("final audit %+v %v", audit, err)
 	}
 }

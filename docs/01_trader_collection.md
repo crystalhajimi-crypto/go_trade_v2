@@ -557,3 +557,11 @@ go build -o "$env:TEMP\gotrade-m01-v18.exe" ./cmd/gotrade
 | m01_deep_job/page/attempt/watermark/gap / m01_radar_status/activity/event | 成功分页、有限历史、缺口及活跃信息；只以已证明连续区间描述覆盖，雷达 partial 保留 |
 
 档案与 runtime 的原始证据不物理合并或相加作为唯一业务记录；跨库同一事件匹配、字段单位/币种/时间转换和资金口径，以及逐笔订单/仓位重建与数据质量归 M03。禁止用缺失金额补零、以观察时间代替未知来源时间、或把部分雷达历史当全量。M01 Issue #2 仅在实际报告、剩余差异的明确处置与 M03 交接达成后关闭，公共进度由总控协调。
+
+## 2026-12-18 · D 批 30 分钟实机结果与跨页异常隔离修复（PR #17）
+
+用户提供 12月17日终端完整输出：旧两库→Stage→compact 独立最终核验 Complete/SourceAndStageChecked/TargetIntegrityChecked=true，1963身份、476640原始证据、1530237修订、191历史资格、448332/448332雷达关联通过，无缺失/无效关联。无需重复 A–C 验收。D 双源30分钟冒烟从当地23:08:10开始；计划排名成功34页/1000行，来源报告总数9235–9237变化25页，排名健康。911Quant 按时结束30分钟、223 ticks/20新增请求、PeakActiveQueue=2；Binance 110 ticks/142新增请求、PeakActiveQueue=4，23:28:29因 cross_page_duplicate 退出（实际20分18.731秒，未通过30分钟）。采样进程内存峰值分别约24.16/23.22MB；未证明72h稳定。末次独立运行库审计 Complete/Quiescent/SeedMatched=true，3排名任务/79深采任务/2270排名项/5971观察核验；两源 HandoffVerified/LatestSealMatches=true、预算/间隔/未知请求均0。实际身份2285、历史资格220、核心113、观察100内24、观察1000外5、未知2143。缺口 cross_page_duplicate=1、page_budget_exhausted=2、radar_event_extent_unknown=4、radar_history_extent_unknown=12、radar_history_limited=5。以上均为用户本机日志，不是开发环境真实接口结果。
+
+根因：deepOnce 已事务保存 HTTP 200 跨页重复响应、失败回执和 gap，保留已提交前缀并不推进水位；但 RunWorker 的有限冷却允许列表仅包含深采 HTTP429/5xx/transport_error，未识别该已持久化数据漂移，导致整个进程退出。修复不修改解析/分页判定、schema、历史资格或请求限流：deepOnce 仅在成功提交且读取终态后返回内部 typed deepJobFailure；workerCooldown 验证错误类型、任务ID、来源及原因匹配，检查当前外部 handoff/seal、未封禁、已有未到期冷却和同一失败请求。仅额外允许 Binance HTTP200/cross_page_duplicate 且确有原始响应及同任务缺口的失败进入原有有限冷却流程；终态仍 failed，不直接重试同一任务，不清理历史、不提前推进水位。冷却后通过原调度/准入/预算继续其他到期工作。未知或数据库/所有权错误继续停机；手工 deep-tick/dispatch 仍显示任务失败。现有自动订单缺口修复和刷新周期不变。
+
+新增定向合成测试模拟跟单者31条两页、末页重复：核验保留30条已提交前缀、失败响应、扣费、gap、水位未推进、拒绝存储异常及跨来源/封禁错误、冷却期不发送、冷却后另一交易员正常完成、原任务不重试及最终审计。真实报错的具体 endpoint 需从运行库查证，不能仅凭日志断言是跟单者。此修复本轮 CI/本机回归待验证。下一步保留原 runtime、guard、schedule 和既有缺口，停旧版 worker 后拉取并重新编译，以同一运行库做双源30分钟针对性回归，结束独立 runtime audit；不重复旧库迁移、compact独立全量核验或已完成的备份恢复。72h 既定长时门槛若未实际执行则不能宣称通过，任何缩短由用户明确确认。PR #17/Issue #2 保持开放至最终验收。
