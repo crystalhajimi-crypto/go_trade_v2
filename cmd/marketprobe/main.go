@@ -36,6 +36,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "unexpected positional arguments")
 		return 2
 	}
+	if opts.Live {
+		lease, err := market.AcquireNetworkLease("cache")
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		defer lease.Close()
+	}
 	opts.Progress = func(msg string) { fmt.Fprintln(stderr, msg) }
 	report, err := market.Run(ctx, opts)
 	if err != nil {

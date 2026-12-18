@@ -40,3 +40,24 @@ func TestInvalidParametersAndCleanup(t *testing.T) {
 		t.Fatal(c, stderr.String())
 	}
 }
+
+func TestFetchLeaseConflict(t *testing.T) {
+	t.Chdir(t.TempDir())
+	lease, err := market.AcquireNetworkLease("cache")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	var out, stderr bytes.Buffer
+	parent := filepath.Join(t.TempDir(), "absent")
+	if c := run(context.Background(), []string{"-fetch", "-symbol", "BTCUSDT", "-start", "2025-01-01", "-end", "2025-01-02", "-temp-parent", parent}, &out, &stderr); c != 1 {
+		t.Fatal(c, stderr.String())
+	}
+	var r market.HistoryReport
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil || r.Status != "failed" || r.Requests != 0 || r.Rows != 0 || r.Reason == "" {
+		t.Fatal(err, r)
+	}
+	if _, err := os.Stat(parent); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("history scratch created before lease", err)
+	}
+}

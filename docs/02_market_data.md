@@ -370,3 +370,71 @@ go run ./cmd/markethistory -symbol BTCUSDT -dataset trade_klines -start 2026-12-
 ```
 
 预期两个 UTC 日块（12-14、12-15，end独占）、status=not_run、temp_budget_bytes=2147483648（默认配置）、peak_logical_temp_bytes=0、requests=0、emitted_rows=0、parts=[]。dry-run 不创建临时目录且 temp_clean=false 表示没有检查文件系统，不是清理失败。可分别替换 dataset 为 mark_klines / index_klines / agg_trades 验证计划。显式 -cleanup 才会尝试持锁清理孤儿；M01 在共享出口验收时**不要添加 -fetch 或启动任何 -live**，只有00/M01协调预算后进行受控真实历史下载及持续行情测试。Issue #3 保持 Open；下一批 V2.6 为集成、跨模块适配证据、受控真实网络/资源/故障恢复及 D8 集中验收，不能将代码与离线回归等同正式验收。
+
+## 2026-12-18 · V2.6 集成、运行诊断与集中验收准备
+
+### V2.5 已完成的补充验证
+
+- 用户 Windows 独立工作树已 fast-forward 到 `0726769`，12 个 Go 测试包均 ok；vet/build 返回 PowerShell 无报错。历史 dry-run 请求 BTCUSDT trade_klines，UTC 2026-12-14 至 12-16（独占），正确生成两个 daily ZIP + CHECKSUM 计划；`not_run`、requests=0、emitted_rows=0、peak_logical_temp_bytes=0、parts=[]，默认临时预算 2147483648。未下载/未检查缓存，因此 temp_clean=false 不是清理失败。
+- V2.5 push CI [50277269578](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/50277269578) 与 PR CI [50277277830](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/50277277830) 均 completed/success。真实 ZIP 下载仍待验证。
+
+### V2.6 集中实现
+
+独立 M02 分支，原有单层命令保留；不修改 M00 公共契约、M01 运行数据库/采集任务/限流保护、主程序或其他模块，不新增外部依赖。
+
+- `marketengine -symbols BTCUSDT -integrated` 同一个 Engine 启用 L1、L2 收盘/开盘K线与 L3 观察成交、序列订单簿；可额外声明 `-stats`。组合模式 1–4 个精确活跃目录标的，`-l3` 旧单层模式仍与 `-stats`/组合互斥。使用原来的预算预留和 shared liveSource，目标消费者共享每类上游连接；不重复全市场订阅/为各层独立分配预算。
+- `-live` 默认 false；dry-run 只输出计划状态、无外网/文件副作用。live 每秒分开读取状态，要求请求的确切品种 L1 Mark/Ticker/Book 均 known、目录可用、对应连接在线、L2 收盘窗口有数据且有 WS/REST 证据、请求的统计 known、L3 流与深度均 known，且无目标订阅错误。拒绝跨 L1 generation 或引擎停止的采样；跨层读取是顺序诊断采样，不是原子联合快照或交易决策证据。`samples_observed` 仅为最后运行中采样符合上述最低条件，不代表全程无缺口、真实源对账、D8或24小时通过。静默强平不能要求伪造记录，不属于必须收到的采样条件。
+- 记录实际运行起止、持续毫秒数、采样与满足条件次数、最后采样时间、结束原因（到期/调用者取消/错误/返回），当前与峰值逻辑预留、采样 HeapAlloc/HeapSys/goroutine、最终 GC/heap，以及最终全部连接、L2/L3消费者/目标释放检查。采样不是 RSS 上限，保留 L1 有界目录与引擎级预留并不等于订阅泄漏。未完整观测、保护停止或不干净退出返回非零。人工取消即便曾采样成功也不能算完成指定时长。启动、每分钟默认心跳（`-heartbeat 1s–1h`，0禁用）写 stderr，stdout 仍输出单一 JSON；不输出/保存连续行情值。
+- 三个 M02 诊断 CLI（marketprobe -live、marketengine -live、markethistory -fetch）在同一工作目录下通过独立 `cache/gotrade-market-network-v26/owner.lock` 的 OS 独占锁串行执行；持锁冲突立即拒绝、零请求，退出自动释放句柄，保留空 sentinel。锁与历史 scratch lock 独立，dry-run/历史离线 cleanup 不需要网络锁。**仅同工作目录 CLI 互斥**，不能防护不同工作树/进程入口/机器/公共出口，也不是跨重启限流冷却，不替代 M01 guard 或 M00 统一网络预算。勿删除活动锁文件；命中真实保护不得改阈值、切出口或立即重试。
+
+### 下游交接范围（D9/D10 信息，不是跨模块接口变更）
+
+| 消费者 | 当前 M02 窄接口及真实限制 |
+|---|---|
+| M03/M04 | Engine.Instruments/Read/Subscribe，精确 InstrumentKey、来源、质量、可用时间；只关联实际可用的市场事实，目录不能证明过去合约身份。 |
+| M05 | L2.ReadCandles/ReadOpenCandle/ReadStatistics、L3.ReadFlow/ReadDepth，共享引用；仅最终完整周期用于收盘指标，不将开盘、过期、冲突、片段 CVD、有限深度误作完整值，不自行发起重复市场订阅。 |
+| M07 | HistoryReader.Plan/Read，有界 chunk、manifest/覆盖/校验/实际可用时间；交易/标记/指数 1m archive，aggTrade archive，三类明确 REST K线。历史标记/指数仅价格，不伪造量。过去 as_of 不得用现在下载数据冒充当时已知；精确历史深度、完整逐笔强平及其他未支持能力不可回测。 |
+| M08 | Engine.RunBinance 生命周期与各层 Status，CLI 心跳/最终 JSON 可作开发验收诊断，不是已经部署的生产 HTTP/RPC 服务。 |
+
+公共 MarketReader / HistoricalReader 适配、跨模块连接与历史研究时点政策由 M00 协调；M03 在上游交付前不开展实际集成。未迁移其他模块或实现生产服务，不能把本交接表当作 D9/D10 已集成验收。
+
+### 离线与真实验收分离
+
+V2.6 新增 localhost 五路联合运行、重复消费同目标、REST 回补及 depth snapshot/bridge、flow 断线后 generation 废弃/重建、L2 模拟权重保护取消所有工作循环、最后引用释放、共同预留测试；完整模拟 daily ZIP（校验和/CRC/全日验证）与实时 REST 回补对同一闭合分钟的 OHLCV、边界及独立实际可用时间对照；825 模拟合约、40轮总计33,000条 mark 更新，窗口内保留825个标的不增长，四目标 L2/L3 配置共同预留 99,500,032 bytes（不是实测 RSS 或 L3 高负载）。三套集成测试连续三轮通过。新增三 CLI 锁冲突无网络，以及实际第二 OS 进程争锁、错误 sentinel 不修改的测试。Linux Go 1.25.0 最终代码 `go test -mod=readonly -cover ./...`（12包全部通过；market 81.2%、marketengine 52.5%、markethistory 65.9%、marketprobe 63.0%），`go vet -mod=readonly ./...`、`go build -mod=readonly ./...`、`go mod verify`、四个 M02 包 `-race`、Windows amd64 market test binary 与三 CLI 交叉编译全部退出0。组合 dry-run 实际确认所有目标/采样为0及22MiB预留；Windows 实际执行和新 CI 以各自实际输出记录。
+
+| 验收项目 | 实际现有证据 / 未完成 |
+|---|---|
+| 路由与真实字段 | V2.1 sidecar/REST/WS 样本，V2.2 825 活跃合约真实 L1、V2.3 BTCUSDT 1440 K线和部分统计样本；后者安全停止而非完整验收。合约事件、真实 L3、真实完整历史 ZIP、更多品种和对账仍缺。 |
+| 生命周期/质量/精度 | 自动样本、故障注入、联合连接/重连/完整归档模拟通过；真实重连、缺口与相同时间/口径逐字段对账待验收。 |
+| 容量/运行与存储 | 逻辑限额、窗口、锁与清理、短时模拟压力检查；24h 实际进程 RSS、磁盘与增长趋势、恢复情况未验收。 |
+| 历史与下游 | 严格 as_of、格式及一致性模拟已验证；官方实际档案覆盖和 D9/D10 真实下游消费待确认；公共契约协调未进行。 |
+
+Windows 离线回归（可立即执行，不触碰 M01）：
+
+```powershell
+cd D:\Projects\go_trade_v2_m02
+git branch --show-current
+git pull --ff-only
+git log -1 --oneline
+go test ./...
+go vet ./...
+go build ./...
+go run ./cmd/marketengine -symbols BTCUSDT -integrated -stats
+```
+
+预期 `requested_integrated=true`、`requested_l3=true`、`requested_statistics=true`、`status=not_run`、live=false、L2/L3目标与连接数、REST请求、采样均0；合计初始逻辑预留 23068672 bytes（22MiB）；观察起止时间缺失，正常。验收应保留终端输出，实际 Windows 运行待用户验证。
+
+### 受控真实验收计划（下列命令暂不执行，M00/M01 协调共享 IP 预算后）
+
+1. 确认 M01 当前运行稳定、协调市场请求时段和允许预算，单次先运行一标的 `marketengine -live -symbols BTCUSDT -integrated -duration 120s -heartbeat 10s`。检查 L1 exact、L2 backfill/WS、L3 flow/depth 的 accepted、fresh、sequence、REST 和保护停止。统计部分在单独受控时段加 `-stats`，不得提高300/min 保守停止线。任何保护停止、目标缺失、未采样或不干净退出均不可判通过。
+2. 官方归档按数据集逐一做一个已公布的 UTC 日 `markethistory -fetch -symbol BTCUSDT -dataset trade_klines -start 2026-12-14 -end 2026-12-15 -duration 5m`（再分别替换为 mark_klines/index_klines/agg_trades，不能并行启动）。保留 manifest/校验和/实际覆盖/清理；比对相同可确认的 K线时间/身份/口径，单纯文件存在不构成对账。REST 按已实现类型和范围另测。若不可得记录失败、未验证或 partial，不用其他类型填补。
+3. 短测通过后再安排持续 24h（建议先编译独立 executable，采集其实际进程 WorkingSet64、PrivateMemorySize64、CPU，避免把 go run 编译进程当作引擎 RSS）。用 stderr 心跳与 stdout 单独最终 JSON 记录进度及状态，例如经协调批准后：
+   ```powershell
+   New-Item -ItemType Directory -Force audit-output,bin | Out-Null
+   go build -o bin/marketengine.exe ./cmd/marketengine
+   .\bin\marketengine.exe -live -symbols BTCUSDT -integrated -duration 24h -heartbeat 1m 2> audit-output/m02-soak-heartbeat.log |
+       Tee-Object -FilePath audit-output/m02-soak-final.json
+   $LASTEXITCODE
+   ```
+   另开 PowerShell 监控 `Get-Process marketengine | Select-Object Id,CPU,WorkingSet64,PrivateMemorySize64,Handles`、工作区磁盘和心跳；保留定时样本、起止时间、断网/恢复、重连、数据质量及保护证据。判断窗口/队列/磁盘是否有界、预留不超配置，RSS 是否持续无界上升；单次 peak 或 logical bytes 不等于真实内存验收。若退出/失联先保留输出，不自动重启、绕过保护或影响 M01。
+4. 正式验收由 M02 提交真实结果给 M00；在共享预算、真实接口/历史覆盖、24h资源、故障恢复及下游交接验收满足前，D8 保持未通过，Issue #3 Open、PR #18 Draft，不合并 main。回退只在 M02 独立工作树以正常 Git 回退流程协调执行，禁止修改正在运行的 M01 工作树。

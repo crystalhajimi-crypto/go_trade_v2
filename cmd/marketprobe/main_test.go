@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/crystalhajimi-crypto/go_trade_v2/internal/market"
@@ -25,5 +26,18 @@ func TestCLIBadArguments(t *testing.T) {
 		if code := run(context.Background(), args, &out, &err); code != 2 {
 			t.Fatalf("%v = %d", args, code)
 		}
+	}
+}
+
+func TestLiveProbeLeaseConflict(t *testing.T) {
+	t.Chdir(t.TempDir())
+	lease, err := market.AcquireNetworkLease("cache")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	var out, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"-live", "-only", "server_time"}, &out, &stderr); code != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), "lease busy") {
+		t.Fatal(code, out.String(), stderr.String())
 	}
 }

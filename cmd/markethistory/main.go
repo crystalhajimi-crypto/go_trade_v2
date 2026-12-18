@@ -106,13 +106,19 @@ func run(parent context.Context, args []string, out, stderr io.Writer) int {
 	}
 	code := 0
 	if *fetch {
-		ctx, cancel := context.WithTimeout(parent, *duration)
-		defer cancel()
-		// The CLI deliberately emits only manifest metadata. Consumers of
-		// the package receive bounded data chunks via the Read callback.
-		r, err = h.Read(ctx, q, func(ctx context.Context, _ market.HistoryChunk) error { return ctx.Err() })
-		if err != nil {
-			code = 1
+		lease, leaseErr := market.AcquireNetworkLease("cache")
+		if leaseErr != nil {
+			r.Status, r.Reason, code = "failed", leaseErr.Error(), 1
+		} else {
+			defer lease.Close()
+			ctx, cancel := context.WithTimeout(parent, *duration)
+			defer cancel()
+			// The CLI deliberately emits only manifest metadata. Consumers of
+			// the package receive bounded data chunks via the Read callback.
+			r, err = h.Read(ctx, q, func(ctx context.Context, _ market.HistoryChunk) error { return ctx.Err() })
+			if err != nil {
+				code = 1
+			}
 		}
 	}
 	if err = enc.Encode(r); err != nil {

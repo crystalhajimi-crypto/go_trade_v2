@@ -1,4 +1,4 @@
-// marketengine is an explicit opt-in bounded L1 observation command.
+// marketengine is an explicit opt-in bounded L1/L2/L3 observation command.
 package main
 
 import (
@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"runtime"
 	"strings"
 	"time"
 
@@ -19,6 +18,8 @@ import (
 )
 
 type report struct {
+	Observation          observationMetrics  `json:"observation"`
+	RequestedIntegrated  bool                `json:"requested_integrated,omitempty"`
 	RequestedSymbols     []string            `json:"requested_symbols,omitempty"`
 	RequestedL3          bool                `json:"requested_l3,omitempty"`
 	L3Last               *market.L3Status    `json:"l3_last_observed,omitempty"`
@@ -45,6 +46,8 @@ func run(parent context.Context, args []string, out, stderr io.Writer) int {
 	symbolsArg := fs.String("symbols", "", "comma-separated exact active L2 symbols, max 16")
 	statistics := fs.Bool("stats", false, "include targeted OI/ratios/basis/settled funding; requires -symbols")
 	l3Only := fs.Bool("l3", false, "targeted aggregate flow and depth instead of L2 candles; requires -symbols, max 4; -stats not supported together")
+	integrated := fs.Bool("integrated", false, "observe L1, L2 candles and L3 flow/depth together; 1–4 exact symbols")
+	heartbeat := fs.Duration("heartbeat", time.Minute, "live stderr progress interval (0 disables; 1s–1h)")
 	configPath := fs.String("config", "", "non-sensitive M00 config")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -52,13 +55,13 @@ func run(parent context.Context, args []string, out, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if fs.NArg() != 0 || *duration < 15*time.Second || *duration > 24*time.Hour {
+	if fs.NArg() != 0 || *duration < 15*time.Second || *duration > 24*time.Hour || *heartbeat != 0 && (*heartbeat < time.Second || *heartbeat > time.Hour) {
 		fmt.Fprintln(stderr, "invalid args or duration")
 		return 2
 	}
 	symbols, err := parseSymbols(*symbolsArg)
-	if err != nil || *statistics && len(symbols) == 0 || *l3Only && (len(symbols) == 0 || len(symbols) > 4 || *statistics) {
-		fmt.Fprintln(stderr, "invalid -symbols, -stats or -l3 (requires 1–4 symbols and no -stats)")
+	if err != nil || *statistics && len(symbols) == 0 || *l3Only && (len(symbols) == 0 || len(symbols) > 4 || *statistics || *integrated) || *integrated && (len(symbols) == 0 || len(symbols) > 4) {
+		fmt.Fprintln(stderr, "invalid -symbols, -stats, -l3 or -integrated (L3 modes require 1–4 symbols; -l3 alone excludes -stats and -integrated)")
 		return 2
 	}
 	cfg, err := config.Load(*configPath, os.LookupEnv)
@@ -80,14 +83,14 @@ func run(parent context.Context, args []string, out, stderr io.Writer) int {
 		}
 	}
 	var l3 *market.L3
-	if *l3Only {
+	if *l3Only || *integrated {
 		l3, err = e.EnableL3(len(symbols))
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 2
 		}
 	}
-	r := report{RequestedL3: *l3Only, RequestedSymbols: symbols, RequestedStatistics: *statistics, Live: *live, Status: "not_run", Routes: market.Routes(), LastObserved: e.Status(), Final: e.Status()}
+	r := report{RequestedIntegrated: *integrated, RequestedL3: *l3Only || *integrated, RequestedSymbols: symbols, RequestedStatistics: *statistics, Live: *live, Status: "not_run", Routes: market.Routes(), LastObserved: e.Status(), Final: e.Status()}
 	if l2 != nil {
 		s := l2.Status()
 		r.L2Last = &s
@@ -100,125 +103,12 @@ func run(parent context.Context, args []string, out, stderr io.Writer) int {
 	}
 	code := 0
 	if *live {
-		ctx, cancel := context.WithTimeout(parent, *duration)
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { done <- e.RunBinance(ctx) }()
-		var subs []*market.L2Subscription
-		var l3Subs []*market.L3Subscription
-		selected := false
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-	observe:
-		for {
-			select {
-			case <-ticker.C:
-				s := e.Status()
-				if l2 != nil {
-					if s.CatalogReady && !selected {
-						selected = true
-						r.TargetErrors = map[string]string{}
-						bySymbol := map[string]domain.InstrumentKey{}
-						for _, k := range e.Instruments() {
-							bySymbol[k.Symbol] = k
-						}
-						for _, symbol := range symbols {
-							key, ok := bySymbol[symbol]
-							if !ok {
-								r.TargetErrors[symbol] = "not_active_in_catalog"
-								continue
-							}
-							datasets := []market.Dataset{market.Candles}
-							if *statistics {
-								datasets = append(datasets, market.StatisticsDatasets()...)
-							}
-							for _, d := range datasets {
-								h, err := l2.Subscribe(key, d)
-								if err != nil {
-									r.TargetErrors[symbol+"/"+string(d)] = err.Error()
-								} else {
-									subs = append(subs, h)
-								}
-							}
-						}
-					}
-					lst := l2.Status()
-					r.L2Last = &lst
-				}
-				if l3 != nil {
-					if s.CatalogReady && !selected {
-						selected = true
-						r.TargetErrors = map[string]string{}
-						bySymbol := map[string]domain.InstrumentKey{}
-						for _, k := range e.Instruments() {
-							bySymbol[k.Symbol] = k
-						}
-						for _, symbol := range symbols {
-							key, ok := bySymbol[symbol]
-							if !ok {
-								r.TargetErrors[symbol] = "not_active_in_catalog"
-								continue
-							}
-							for _, d := range []market.Dataset{market.AggregateFlow, market.DepthBook} {
-								h, err := l3.Subscribe(key, d)
-								if err != nil {
-									r.TargetErrors[symbol+"/"+string(d)] = err.Error()
-								} else {
-									l3Subs = append(l3Subs, h)
-								}
-							}
-						}
-					}
-					lst := l3.Status()
-					r.L3Last = &lst
-				}
-				var mem runtime.MemStats
-				runtime.ReadMemStats(&mem)
-				r.PeakSampledHeapBytes = max(r.PeakSampledHeapBytes, mem.HeapAlloc)
-				// Preserve the most recent in-flight observation, before shutdown
-				// deliberately invalidates all stream data.
-				if s.Market.Connected || s.Public.Connected {
-					r.LastObserved = s
-				}
-			case err := <-done:
-				r.Final = e.Status()
-				if l2 != nil {
-					for _, h := range subs {
-						h.Close()
-					}
-					lst := l2.Status()
-					r.L2Final = &lst
-				}
-				if l3 != nil {
-					for _, h := range l3Subs {
-						h.Close()
-					}
-					lst := l3.Status()
-					r.L3Final = &lst
-				}
-				var mem runtime.MemStats
-				runtime.ReadMemStats(&mem)
-				r.FinalHeapBytes = mem.HeapAlloc
-				r.PeakSampledHeapBytes = max(r.PeakSampledHeapBytes, mem.HeapAlloc)
-				r.Status = "observation_incomplete"
-				if r.LastObserved.Fresh[market.Mark] > 0 && r.LastObserved.Fresh[market.Ticker] > 0 && r.LastObserved.Fresh[market.Book] > 0 {
-					r.Status = "samples_observed"
-				}
-				if l2 != nil && !l2Observed(r.L2Last, symbols, *statistics) {
-					r.Status = "observation_incomplete"
-				}
-				if l3 != nil && !l3Observed(r.L3Last, symbols) {
-					r.Status = "observation_incomplete"
-				}
-				if err != nil {
-					r.Error = err.Error()
-					r.Status = "failed"
-					code = 1
-				} else if r.Status != "samples_observed" {
-					code = 1
-				}
-				break observe
-			}
+		lease, err := market.AcquireNetworkLease("cache")
+		if err != nil {
+			r.Status, r.Error, code = "failed", err.Error(), 1
+		} else {
+			defer lease.Close()
+			code = observe(parent, *duration, *heartbeat, e, l2, l3, &r, stderr, e.RunBinance)
 		}
 	}
 	enc := json.NewEncoder(out)
@@ -252,10 +142,18 @@ func parseSymbols(raw string) ([]string, error) {
 	return parts, nil
 }
 func l2Observed(s *market.L2Status, symbols []string, stats bool) bool {
-	if s == nil || len(s.Targets) != len(symbols) {
+	if s == nil || !s.Connected || len(s.Targets) != len(symbols) {
 		return false
 	}
+	seen := make(map[string]bool, len(symbols))
+	for _, symbol := range symbols {
+		seen[symbol] = true
+	}
 	for _, t := range s.Targets {
+		if !seen[t.Symbol] {
+			return false
+		}
+		delete(seen, t.Symbol)
 		if t.WSRows == 0 || t.BackfillRows == 0 || t.RecentComplete["1m"] == 0 {
 			return false
 		}
@@ -270,10 +168,18 @@ func l2Observed(s *market.L2Status, symbols []string, stats bool) bool {
 	return true
 }
 func l3Observed(s *market.L3Status, symbols []string) bool {
-	if s == nil || len(s.Targets) != len(symbols) {
+	if s == nil || !s.Flow.Connected || !s.Depth.Connected || len(s.Targets) != len(symbols) {
 		return false
 	}
+	seen := make(map[string]bool, len(symbols))
+	for _, symbol := range symbols {
+		seen[symbol] = true
+	}
 	for _, t := range s.Targets {
+		if !seen[t.Key.Symbol] {
+			return false
+		}
+		delete(seen, t.Key.Symbol)
 		if t.FlowQuality != domain.QualityKnown || t.DepthQuality != domain.QualityKnown || t.FlowAccepted == 0 || t.DepthAccepted == 0 {
 			return false
 		}
