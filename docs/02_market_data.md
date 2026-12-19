@@ -438,3 +438,10 @@ go run ./cmd/marketengine -symbols BTCUSDT -integrated -stats
    ```
    另开 PowerShell 监控 `Get-Process marketengine | Select-Object Id,CPU,WorkingSet64,PrivateMemorySize64,Handles`、工作区磁盘和心跳；保留定时样本、起止时间、断网/恢复、重连、数据质量及保护证据。判断窗口/队列/磁盘是否有界、预留不超配置，RSS 是否持续无界上升；单次 peak 或 logical bytes 不等于真实内存验收。若退出/失联先保留输出，不自动重启、绕过保护或影响 M01。
 4. 正式验收由 M02 提交真实结果给 M00；在共享预算、真实接口/历史覆盖、24h资源、故障恢复及下游交接验收满足前，D8 保持未通过，Issue #3 Open、PR #18 Draft，不合并 main。回退只在 M02 独立工作树以正常 Git 回退流程协调执行，禁止修改正在运行的 M01 工作树。
+
+## 2026-12-19 · V2.6 Windows 离线回归确认与真实验收启动条件
+
+- 用户 Windows 独立工作树真实输出：HEAD 与 origin 同为 `49bc603`，12 个 test 包全部 ok（缓存），vet/build 返回 PowerShell 无错误输出。组合 dry-run `-symbols BTCUSDT -integrated -stats` 三模式均 true，live=false/status=not_run；L2 9MiB、L3 13MiB、合计 23068672 bytes 逻辑预留，512MiB 预算。连接、REST 请求、实际目标、采样均0；未启动故 shutdown_clean=false、catalog_ready=false，不判异常。Windows 本机离线回归通过，不等于真实接口验收。
+- V2.6 push [50295894704](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/50295894704) / PR [50295900336](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/50295900336) completed/success，Ubuntu 与 Windows test/vet/build、Ubuntu race 成功。Issue #3 保持 Open、PR #18 Draft。
+- 用户提供 M01 V1.8 收尾信息：历史迁移对账、准入、排行榜、深采、雷达、共享限流、跨页重复专项和修复后30min通过，最终审计/退出码及72h仍待完成（M01 自身正式验收由01/00负责；Issue #2 当日仍 Open）。M02 进入 D8 集中真实验收准备，功能冻结，并不要求等待 M01 完整72h。但是不把“共享限流通过”解读成跨 M01/M02 IP 预算已统一或当前无联网进程。
+- 首轮仅 BTCUSDT L1/L2/L3 120s、不加 stats；须确认 M01 未实际联网且共享出口安全预算/保护状态允许，或由00明确协调独立预算时段。若 M01 正进行72h稳定性测试，不擅自停其进程，不自行并发联网。记录终端最后完整 JSON、stderr heartbeat、真实退出码；保护停止立即结束，不改变阈值、不自动重试。通过后再逐项统计、官方历史归档与同口径对账、故障恢复、24h 测试。此次仅记录已有证据，未执行新的网络调用，不改任何代码、公共契约或其他模块。
