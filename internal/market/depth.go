@@ -26,6 +26,7 @@ type DepthView struct {
 	LastUpdateID int64                `json:"last_update_id,omitempty"`
 	AvailableAt  domain.Timestamp     `json:"available_at"`
 	EventAt      domain.Timestamp     `json:"event_at"`
+	ObservedAt   domain.Timestamp     `json:"observed_at"`
 	Partial      bool                 `json:"partial"`
 	BidBoundary  domain.Decimal       `json:"bid_boundary"`
 	AskBoundary  domain.Decimal       `json:"ask_boundary"`
@@ -34,7 +35,7 @@ type DepthView struct {
 }
 type depthDiff struct {
 	first, last, prev int64
-	event             time.Time
+	event, observed   time.Time
 	bids, asks        []DepthLevel
 }
 type depthBook struct {
@@ -287,6 +288,9 @@ func (d *depthCache) view(key domain.InstrumentKey, limit int, asOf time.Time, g
 	v.Quality = domain.QualityKnown
 	v.LastUpdateID = b.id
 	v.EventAt = timestamp(b.event)
+	if b.lastDiff != nil {
+		v.ObservedAt = timestamp(b.lastDiff.observed)
+	}
 	v.AvailableAt = timestamp(b.available)
 	v.BidBoundary = b.bidBoundary
 	v.AskBoundary = b.askBoundary

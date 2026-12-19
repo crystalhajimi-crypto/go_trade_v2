@@ -138,27 +138,9 @@ func (l *L2) klineConnection(ctx context.Context, s *liveSource, streams []strin
 			}
 		}
 	}()
-	valid := false
-	for {
-		if err := c.SetReadDeadline(time.Now().Add(s.readTimeout)); err != nil {
-			return valid, err
-		}
-		kind, raw, err := c.ReadMessage()
-		if err != nil {
-			var ce *websocket.CloseError
-			if errors.As(err, &ce) && (ce.Code == websocket.ClosePolicyViolation || ce.Code == websocket.CloseTryAgainLater) {
-				return valid, fmt.Errorf("%w: targeted WS protection %d", domain.ErrRateLimited, ce.Code)
-			}
-			return valid, err
-		}
-		if kind != websocket.TextMessage {
-			return valid, fmt.Errorf("non-text targeted stream")
-		}
-		if err := l.ingestKline(raw, epoch, generation, l.engine.clock.Now()); err != nil {
-			return valid, err
-		}
-		valid = true
-	}
+	return l.engine.clockGate.readStream(ctx, l.engine.clock, c, s.readTimeout, func(raw []byte, observed time.Time) error {
+		return l.ingestKline(raw, epoch, generation, observed)
+	})
 }
 func (l *L2) scheduleRepair(t *l2Target, reason string) {
 	j, ok := t.jobs[Candles]
@@ -221,8 +203,9 @@ func (l *L2) ingestKline(raw []byte, epoch, generation uint64, observed time.Tim
 		l.notify(t, Candles)
 		return nil
 	}
+	parsedAt := now
 	now = l.engine.clock.Now()
-	if now.Before(observed) {
+	if now.Before(parsedAt) {
 		return domain.ErrConflict
 	}
 	c.Times.AvailableAt = timestamp(now)
@@ -395,13 +378,19 @@ func (l *L2) executeJob(parent context.Context, s *liveSource, j l2Job) error {
 	}
 	var candles []Candle
 	var stats []Statistic
+	parsedAt := observed
 	reason := "sample_observed"
 	if err != nil {
 		reason = "request_failed"
 	} else if j.dataset == Candles {
 		candles, err = parseBackfill(raw, start, end, observed, observed)
 	} else {
-		stats, err = parseStats(j.dataset, c, raw, observed, observed)
+		due := l.engine.clockGate.statisticsDue(j.dataset, raw, observed)
+		err = l.engine.clockGate.waitUntil(ctx, l.engine.clock, observed, due, time.Now().Add(maxFrameAge))
+		if err == nil {
+			parsedAt = l.engine.clock.Now()
+			stats, err = parseStats(j.dataset, c, raw, observed, parsedAt)
+		}
 	}
 	if err != nil && reason != "request_failed" {
 		reason = "invalid_response"
@@ -412,7 +401,7 @@ func (l *L2) executeJob(parent context.Context, s *liveSource, j l2Job) error {
 	defer l.mu.Unlock()
 	current, ok = t.jobs[j.dataset]
 	available := l.engine.clock.Now()
-	if available.Before(observed) {
+	if available.Before(parsedAt) || available.Before(observed) {
 		reason = "invalid_response"
 		err = domain.ErrConflict
 	}

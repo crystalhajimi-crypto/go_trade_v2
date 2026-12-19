@@ -463,3 +463,29 @@ go run ./cmd/marketengine -symbols BTCUSDT -integrated -stats
 
 - 用户在管理员 PowerShell 只读检查，Windows Time 状态来源 time.windows.com，上次成功同步 13:13:02 UTC，轮询1024s。13:18:47–13:19:04 UTC，`w32tm /stripchart` 五次 time.windows.com offset +0.5791098/+0.5786266/+0.5743073/+0.5776158/+0.5786987s；五次 time.cloudflare.com +0.5785509/+0.5781264/+0.5757778/+0.5787348/+0.5791910s。两个独立源一致，十次均约 +574–579ms，本机时间偏慢约578ms。与 Binance 先前 serverTime 领先接收约440ms方向一致，支持时钟偏差是联合运行高拒绝的重要候选根因；尚未完成修复后联合实测，不能宣称所有拒绝已解释或 D8 已通过。
 - 后续由用户在确认 M01/M02 无运行任务、非组织管控时钟配置时使用 Windows Time 正常 NTP 同步，独立测量偏差收敛后再进行单次受控 Binance time 探测及短时联合回归；Windows 小偏差可能采用调频逐步修正，不能仅凭 resync 成功即通过。建议暂以两个 NTP 源连续样本绝对偏差约50ms以内作为短测启动参考门槛（不是 M00 契约或正式 SLA）。本次只追加证据，未修改任何代码、限流、时间契约、M01 或系统配置，未增加交易所请求。
+
+## 2026-12-19 · V2.7 有界来源时钟偏差容错（Issue #3）
+
+### 本机真实校时复核
+
+- 用户切换 W32Time 到 Cloudflare 后，`resync /rediscover` 返回成功但 phase offset 0.5796377s，后续两个独立 NTP 源仍约0.54–0.59s，说明成功命令不等于立即校准。本机明确空闲时用户执行一次 `Set-Date -Adjust ([TimeSpan]::FromMilliseconds(578))` 并重新同步成功。
+- UTC 13:25:35–13:25:52：Cloudflare 五样本 -0.0006928/+0.0009854/+0.0033331/+0.0026551/+0.0040301s，Microsoft 五样本 +0.0045397/+0.0001531/-0.0002684/+0.0017421/-0.0018934s。十次最大绝对偏差 4.54ms，校时专项通过。未在校时后进行新的真实联合行情采样，不能以此认定 D8 或首轮所有拒绝原因均已验证。用户明确项目非高频交易，无需将50ms NTP 偏差作为长期运行的强制门槛。
+
+### 实现及边界
+
+- V2.7 替代 V2.2–V2.6 对实时来源必填时间必须不晚于实际接收的过严入场规则。默认最大可处理来源领先为 **2s**（模块内部有界参数，非全局 UTC SLA、非允许提前决策）。真实接收 UTC 保持原值，来源 UTC 保持原值；不引入人为校正系统时钟，不修改 M00 domain.Clock/EvidenceTimes/AvailableBy、M01 或其 guard。计算仍 UTC，未来客户端展示北京时间 UTC+8，不依赖部署机器时区。
+- L1 mark/ticker/book、观测强平、合约事件，L2 1m WS、L3 aggTrade 与 depth：每个活跃连接一个读取协程和一个有序处理者。仅对可容忍的实际来源领先，按该帧实际事实所需最大时间等待 UTC 追上；正常帧无固定睡眠，无逐帧 goroutine。等待最多2s来源领先、从读取完成起单帧最大排队/等待年龄3s（处理本身仍另有运行耗时）；处理时再次验证来源时间同时不晚于原始接收+2s及当前实际处理时间。发布记录的 available_at 为实际处理/发布时间，不回写至接收时刻或事件时刻。L3 Known view 新增最后一笔合格成交/最后一条合格深度 diff 的 observed_at，非整本簿或全部流窗口的首次发现时刻。最新缓存仍非历史窗口。SLA 不保证传输延迟或全市场不断线。
+- 超限来源时间按原有逐行质量/冲突规则拒绝；等待过期、检测到时间回退或队列溢出断开当前 generation，重用已有退避、修复、REST 快照及 U/u/pu 校验，绝不跳过中间增量后继续宣称深度完整。取消即停止等待并释放读者；源 -1003/-1008 与保护关闭码在网络读者内立即识别、取消等待，传播既有整引擎保护。现有限流线、重连节奏、网络互斥及历史取数策略均未放宽。计划资金结算 T 和未收盘 K线结束边界不作为未来事实等待；收盘标志、事件与交易时间顺序、周期对齐、字段、唯一ID、序列和 as_of 要求仍严格。
+- L2 REST 统计（包括 OI）使用同一2s等待/双边界检查，原始接收与处理/可用时间分离。REST 历史 K线仍按严格已结束 UTC 分钟及原请求范围，不利用容错提前接受未收盘数据；历史 archive、checksum、回放语义不变。
+- 每连接队列上限 4096 帧且保留 raw slice 容量合计8MiB（包含处理中那帧）；每开启路径逻辑预留9MiB（含队列元数据余量）；单次在读/解码临时空间、Go 分配器等不计为队列内原始帧，不是进程 RSS 上限。启动前依现有总缓存预算扣除，预算不足不联网。L1/L2/L3 integrated 五路共45MiB 新逻辑预留，最终退出释放；默认512MiB不变。队列原始帧不落盘，等待有界，满时断代，不丢单条后继续运行。诊断 `clock_gate` 列明 limit、delayed_batches、excess_lead_rows、max_source_lead_ms、max_gate_wait_ms、queue_overflows、wait_failures、peak_route_queue_bytes/frames；来源领先是相对本机读到消息的差，非独立 NTP offset；excess_lead_rows 是超限候选计数，其他拒绝原因仍看各层 rejected/gap；峰值为单路最大，不是跨路求和。心跳新增同类计数，正常时钟不要求有延迟样本。观察到期后不再用跨正常 shutdown 的末次采样覆盖最后有效运行采样；final 仍要求所有队列预留释放。
+- 无连续行情持久化、无新依赖、无额外交易所校时请求，dry-run 保持 zero network / not_run。Dry-run 出示策略，未启动队列，初始 integrated+stats 仍22MiB预留，clock_queue_reserved_bytes=0；仅实际 live 时扣除队列预算。
+
+### 本批真实执行的开发验证
+
+- Linux Go 1.25.0：`go test -mod=readonly -cover ./...` 12包全部成功（market 82.1%、marketengine 51.0%、markethistory 65.9%、marketprobe 63.0%）；`go vet -mod=readonly ./...`、`go build -mod=readonly ./...`、`go mod verify` 退出0；market 及三个诊断 CLI 的 `go test -mod=readonly -race` 通过。Windows amd64 market 测试二进制与三个 CLI 交叉编译成功，非 Windows 实际运行。
+- 专项覆盖 +578ms L1/L2/L3/REST OI 实际接收与可用时间、未来 as_of 不可读、原始接收时超过2s即使等待很久仍拒绝、计划时间/未收盘区分、FIFO 实际 localhost WS 等待和顺序、保护立即停止、容量溢出断代、时钟回退、预算不足拒绝联网。现有五路 mock 集成对正常时钟与来源快578ms分别执行：共享连接、完整行情观测、REST回补/深度快照 bridge、flow 重连重新预热、共享保护停止与释放；另真实 localhost REST OI 模拟来源快578ms通过。以上都是本地固定样本和模拟源，不是 Binance 实测。
+- `go run -mod=readonly ./cmd/marketengine -symbols BTCUSDT -integrated -stats` 实际离线输出 not_run、live=false、clock_gate lead_limit_ms=2000、zero counters、clock_queue_reserved_bytes=0、reserved_bytes=23068672、symbols=0。GitHub Actions 和用户 Windows 更新后执行待确认；未增加任何真实交易所请求、不修改 M01 数据库/任务/限流或公共契约。
+
+### 下一步
+
+用户仅从 M02 工作树 fast-forward、全仓 test/vet/build、dry-run。经00/M01确认共享 IP 预算及保护状态允许后，单次 BTCUSDT `marketengine -live -symbols BTCUSDT -integrated -duration 120s -heartbeat 10s`（暂不加 stats）。检查 clock_gate 与各层真实 accepted/rejected、fresh、depth snapshot/bridge、完整采样、shutdown_clean 和退出码；若出现超限时差/队列溢出/等待失败，记录证据与恢复，不提高阈值或立即盲重试。仅校时或 mock 通过不构成真实验收；D8 仍待复测，PR #18 Draft、Issue #3 Open，不合并 main。

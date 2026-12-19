@@ -68,6 +68,9 @@ func observe(parent context.Context, duration, heartbeat time.Duration, e *marke
 	for {
 		select {
 		case <-ticker.C:
+			if ctx.Err() != nil {
+				continue
+			}
 			s := e.Status()
 			if !s.Running {
 				continue
@@ -111,22 +114,29 @@ func observe(parent context.Context, duration, heartbeat time.Duration, e *marke
 				}
 			}
 			at := time.Now().UTC()
-			r.LastObserved = s
-			r.Observation.LastSampleAt = &at
-			r.Observation.Samples++
+			var l2Sample *market.L2Status
+			var l3Sample *market.L3Status
 			complete := len(r.TargetErrors) == 0 && l1Observed(e, s, r.RequestedSymbols, keys, at)
 			if l2 != nil {
 				x := l2.Status()
-				r.L2Last = &x
-				complete = complete && l2Observed(r.L2Last, r.RequestedSymbols, r.RequestedStatistics)
+				l2Sample = &x
+				complete = complete && l2Observed(l2Sample, r.RequestedSymbols, r.RequestedStatistics)
 			}
 			if l3 != nil {
 				x := l3.Status()
-				r.L3Last = &x
-				complete = complete && l3Observed(r.L3Last, r.RequestedSymbols)
+				l3Sample = &x
+				complete = complete && l3Observed(l3Sample, r.RequestedSymbols)
 			}
 			// Reject a sample spanning shutdown or an L1 generation change.
 			after := e.Status()
+			if ctx.Err() != nil {
+				continue
+			}
+			r.LastObserved = s
+			r.L2Last = l2Sample
+			r.L3Last = l3Sample
+			r.Observation.LastSampleAt = &at
+			r.Observation.Samples++
 			complete = complete && after.Running && after.Market.Connected && after.Public.Connected && after.Market.Generation == s.Market.Generation && after.Public.Generation == s.Public.Generation
 			r.Observation.LastComplete = complete
 			if complete {
@@ -142,6 +152,7 @@ func observe(parent context.Context, duration, heartbeat time.Duration, e *marke
 				if x := r.L3Last; x != nil {
 					fmt.Fprintf(stderr, " flow_connected=%t depth_connected=%t l3_targets=%d l3_disconnects=%d l3_rest_requests=%d l3_rest_failures=%d", x.Flow.Connected, x.Depth.Connected, x.TargetCount, x.Flow.Disconnects+x.Depth.Disconnects, x.RESTRequests, x.RESTFailures)
 				}
+				fmt.Fprintf(stderr, " clock_delayed=%d clock_excess_lead=%d clock_max_lead_ms=%d clock_queue_overflows=%d clock_wait_failures=%d", s.ClockGate.DelayedBatches, s.ClockGate.ExcessLeadRows, s.ClockGate.MaxLeadMS, s.ClockGate.QueueOverflows, s.ClockGate.WaitFailures)
 				fmt.Fprintln(stderr)
 				lastHeartbeat = time.Now()
 			}
@@ -153,7 +164,7 @@ func observe(parent context.Context, duration, heartbeat time.Duration, e *marke
 				h.Close()
 			}
 			r.Final = e.Status()
-			clean := !r.Final.Running && !r.Final.Market.Connected && !r.Final.Public.Connected && r.Final.Subscriptions == 0 && r.Final.Fresh[market.Mark] == 0 && r.Final.Fresh[market.Ticker] == 0 && r.Final.Fresh[market.Book] == 0
+			clean := r.Final.ClockQueueReservedBytes == 0 && !r.Final.Running && !r.Final.Market.Connected && !r.Final.Public.Connected && r.Final.Subscriptions == 0 && r.Final.Fresh[market.Mark] == 0 && r.Final.Fresh[market.Ticker] == 0 && r.Final.Fresh[market.Book] == 0
 			if l2 != nil {
 				x := l2.Status()
 				r.L2Final = &x

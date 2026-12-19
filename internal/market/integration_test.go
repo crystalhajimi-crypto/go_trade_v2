@@ -22,6 +22,12 @@ import (
 )
 
 func TestIntegratedSharedRoutesRecoveryAndGlobalProtection(t *testing.T) {
+	for _, lead := range []time.Duration{0, 578 * time.Millisecond} {
+		t.Run(fmt.Sprintf("lead_%dms", lead.Milliseconds()), func(t *testing.T) { testIntegratedSharedRoutes(t, lead) })
+	}
+}
+
+func testIntegratedSharedRoutes(t *testing.T, sourceLead time.Duration) {
 	var connections [5]atomic.Int32
 	var backfills, snapshots, protections atomic.Int32
 	flowSockets := make(chan *websocket.Conn, 4)
@@ -62,7 +68,7 @@ func TestIntegratedSharedRoutesRecoveryAndGlobalProtection(t *testing.T) {
 			return
 		}
 		defer c.Close()
-		now := time.Now().UTC()
+		now := time.Now().UTC().Add(sourceLead)
 		send := func(raw []byte) {
 			if err := c.WriteMessage(websocket.TextMessage, raw); err != nil {
 				t.Error(err)
@@ -172,7 +178,7 @@ func TestIntegratedSharedRoutesRecoveryAndGlobalProtection(t *testing.T) {
 		}
 	}
 	fc := receiveFlow()
-	if err := fc.WriteMessage(websocket.TextMessage, aggFrame(k.Symbol, 1, time.Now().UTC(), false, "1")); err != nil {
+	if err := fc.WriteMessage(websocket.TextMessage, aggFrame(k.Symbol, 1, time.Now().UTC().Add(sourceLead), false, "1")); err != nil {
 		t.Fatal(err)
 	}
 	waitL2(t, func() bool {
@@ -184,8 +190,14 @@ func TestIntegratedSharedRoutesRecoveryAndGlobalProtection(t *testing.T) {
 			t.Fatal("duplicated shared connection", i, connections[i].Load())
 		}
 	}
-	if backfills.Load() != 1 || snapshots.Load() != 1 || e.Status().ReservedBytes != l2.Status().LogicalReservedBytes+l3.Status().LogicalReservedBytes+2*symbolReserve || e.Status().ReservedBytes > e.Status().CacheBudgetBytes {
+	if backfills.Load() != 1 || snapshots.Load() != 1 || e.Status().ReservedBytes != l2.Status().LogicalReservedBytes+l3.Status().LogicalReservedBytes+2*symbolReserve+5*clockRouteReserve || e.Status().ReservedBytes > e.Status().CacheBudgetBytes {
 		t.Fatal("reservation/request counts", e.Status(), backfills.Load(), snapshots.Load())
+	}
+	if sourceLead > 0 {
+		x := e.Status().ClockGate
+		if x.DelayedBatches < 5 || x.MaxLeadMS < 500 || x.QueueOverflows != 0 || x.ExcessLeadRows != 0 {
+			t.Fatal("five routes did not exercise bounded lead", x)
+		}
 	}
 	candle2.Close()
 	flow2.Close()
@@ -199,7 +211,7 @@ func TestIntegratedSharedRoutesRecoveryAndGlobalProtection(t *testing.T) {
 	if l3.ReadFlow(k, e.clock.Now()).Quality == domain.QualityKnown {
 		t.Fatal("old generation flow exposed")
 	}
-	if err := fc2.WriteMessage(websocket.TextMessage, aggFrame(k.Symbol, 4, time.Now().UTC(), false, "2")); err != nil {
+	if err := fc2.WriteMessage(websocket.TextMessage, aggFrame(k.Symbol, 4, time.Now().UTC().Add(sourceLead), false, "2")); err != nil {
 		t.Fatal(err)
 	}
 	waitL2(t, func() bool { return l3.ReadFlow(k, e.clock.Now()).Quality == domain.QualityKnown })
@@ -222,7 +234,7 @@ func TestIntegratedSharedRoutesRecoveryAndGlobalProtection(t *testing.T) {
 	depth.Close()
 	oi.Close()
 	x, y, z := e.Status(), l2.Status(), l3.Status()
-	if x.Running || x.Market.Connected || x.Public.Connected || y.Connected || z.Flow.Connected || z.Depth.Connected || y.TargetCount != 0 || z.TargetCount != 0 || y.Subscriptions != 0 || z.Subscriptions != 0 || y.ProtectionStops != 1 || protections.Load() != 1 || x.Fresh[Mark] != 0 || x.Fresh[Book] != 0 {
+	if x.ClockQueueReservedBytes != 0 || x.Running || x.Market.Connected || x.Public.Connected || y.Connected || z.Flow.Connected || z.Depth.Connected || y.TargetCount != 0 || z.TargetCount != 0 || y.Subscriptions != 0 || z.Subscriptions != 0 || y.ProtectionStops != 1 || protections.Load() != 1 || x.Fresh[Mark] != 0 || x.Fresh[Book] != 0 {
 		t.Fatal("unclean protection stop", x, y, z)
 	}
 }

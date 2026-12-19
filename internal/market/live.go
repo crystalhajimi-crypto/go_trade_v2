@@ -148,27 +148,9 @@ func (s *liveSource) connection(ctx context.Context, e *Engine, route int) (bool
 		}
 		return c.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(5*time.Second))
 	})
-	valid := false
-	for {
-		if err := c.SetReadDeadline(time.Now().Add(s.readTimeout)); err != nil {
-			return valid, err
-		}
-		kind, raw, err := c.ReadMessage()
-		if err != nil {
-			var closeErr *websocket.CloseError
-			if errors.As(err, &closeErr) && (closeErr.Code == websocket.ClosePolicyViolation || closeErr.Code == websocket.CloseTryAgainLater) {
-				return valid, fmt.Errorf("%w: source websocket close %d", domain.ErrRateLimited, closeErr.Code)
-			}
-			return valid, err
-		}
-		if kind != websocket.TextMessage {
-			return valid, fmt.Errorf("non-text market message")
-		}
-		if err := e.ingest(route, g, raw, e.clock.Now()); err != nil {
-			return valid, err
-		}
-		valid = true
-	}
+	return e.clockGate.readStream(ctx, e.clock, c, s.readTimeout, func(raw []byte, observed time.Time) error {
+		return e.ingest(route, g, raw, observed)
+	})
 }
 func (s *liveSource) streamLoop(ctx context.Context, e *Engine, route int) error {
 	backoff := s.initialBackoff
@@ -239,12 +221,27 @@ func (e *Engine) run(ctx context.Context, s *liveSource) error {
 		e.mu.Unlock()
 		return fmt.Errorf("engine is single lifecycle; create a new instance")
 	}
-	e.used = true
-	e.running = true
 	l2 := e.l2
 	l3 := e.l3
+	routes := int64(2)
+	if l2 != nil {
+		routes++
+	}
+	if l3 != nil {
+		routes += 2
+	}
+	reserve := routes * clockRouteReserve
+	remaining := e.budgetBytes - e.l2Reserve - e.l3Reserve - int64(readerReserve*readerLimit) - reserve
+	if remaining < symbolReserve || int64(len(e.entries))*symbolReserve > remaining {
+		e.mu.Unlock()
+		return fmt.Errorf("market cache budget too small for bounded clock queues")
+	}
+	e.maxSymbols = int(min(int64(maxRows), remaining/symbolReserve))
+	e.clockReserve = reserve
+	e.used = true
+	e.running = true
 	e.mu.Unlock()
-	defer func() { e.mu.Lock(); defer e.mu.Unlock(); e.running = false; e.notifyAll() }()
+	defer func() { e.mu.Lock(); defer e.mu.Unlock(); e.running = false; e.clockReserve = 0; e.notifyAll() }()
 	if err := s.catalog(ctx, e); err != nil {
 		return fmt.Errorf("initial market catalog: %w", err)
 	}

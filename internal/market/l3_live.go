@@ -3,7 +3,6 @@ package market
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -111,27 +110,9 @@ func (l *L3) connection(ctx context.Context, s *liveSource, route int, epoch uin
 			l.invalidate(route, "disconnected")
 		}
 	}()
-	valid := false
-	for {
-		if err := c.SetReadDeadline(time.Now().Add(s.readTimeout)); err != nil {
-			return valid, err
-		}
-		kind, raw, err := c.ReadMessage()
-		if err != nil {
-			var ce *websocket.CloseError
-			if errors.As(err, &ce) && (ce.Code == websocket.ClosePolicyViolation || ce.Code == websocket.CloseTryAgainLater) {
-				return valid, fmt.Errorf("%w: L3 websocket close %d", domain.ErrRateLimited, ce.Code)
-			}
-			return valid, err
-		}
-		if kind != websocket.TextMessage {
-			return valid, fmt.Errorf("non-text L3 frame")
-		}
-		if err := l.ingest(route, epoch, g, raw, l.engine.clock.Now()); err != nil {
-			return valid, err
-		}
-		valid = true
-	}
+	return l.engine.clockGate.readStream(ctx, l.engine.clock, c, s.readTimeout, func(raw []byte, observed time.Time) error {
+		return l.ingest(route, epoch, g, raw, observed)
+	})
 }
 
 type depthJob struct {

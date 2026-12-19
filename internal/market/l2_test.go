@@ -348,7 +348,7 @@ func TestL2LiveSharedStreamBackfillAndRESTRelease(t *testing.T) {
 			_, _ = w.Write([]byte("[" + fixtureBar(at, "1") + "]"))
 		case "/fapi/v1/openInterest":
 			oiCalls.Add(1)
-			_, _ = w.Write(fixtureStat(OpenInterest, "BTCUSDT", time.Now().UTC().Add(-time.Millisecond)))
+			_, _ = w.Write(fixtureStat(OpenInterest, "BTCUSDT", time.Now().UTC().Add(578*time.Millisecond)))
 		default:
 			w.WriteHeader(404)
 		}
@@ -381,6 +381,12 @@ func TestL2LiveSharedStreamBackfillAndRESTRelease(t *testing.T) {
 	waitL2(t, func() bool {
 		return l.Status().Connected && l.ReadCandles(k, time.Minute, 1, e.clock.Now()).Available == 1 && l.ReadStatistics(k, OpenInterest, 1, e.clock.Now()).Quality == domain.QualityKnown
 	})
+	stats := l.ReadStatistics(k, OpenInterest, 1, e.clock.Now())
+	o, _ := stats.Rows[0].Times.ObservedAt.Time()
+	available, _ := stats.Rows[0].Times.AvailableAt.Time()
+	if !stats.Rows[0].SourceTime.After(o) || available.Before(stats.Rows[0].SourceTime) || e.Status().ClockGate.DelayedBatches == 0 {
+		t.Fatal("REST clock gate failed", stats, e.Status())
+	}
 	if targeted.Load() != 1 || backfills.Load() != 1 || oiCalls.Load() != 1 {
 		t.Fatal(targeted.Load(), backfills.Load(), oiCalls.Load(), l.Status())
 	}

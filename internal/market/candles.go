@@ -153,9 +153,13 @@ func parseCandle(row any, ws bool, observed, available time.Time) (Candle, error
 		fields = []string{"1", "2", "3", "4", "5", "7", "8", "9", "10"}
 		c.Source = "binance_rest_1m"
 	}
+	limit := observed
+	if ws {
+		limit = sourceTimeLimit(observed, available)
+	}
 	start, a := atMS(row, openPath)
 	end, b := atMS(row, closePath)
-	if !a || !b || !start.Equal(start.Truncate(time.Minute)) || !end.Equal(start.Add(time.Minute-time.Millisecond)) || start.After(observed) {
+	if !a || !b || !start.Equal(start.Truncate(time.Minute)) || !end.Equal(start.Add(time.Minute-time.Millisecond)) || start.After(limit) {
 		return c, fmt.Errorf("invalid 1m boundaries")
 	}
 	c.OpenTime = start
@@ -163,7 +167,7 @@ func parseCandle(row any, ws bool, observed, available time.Time) (Candle, error
 	var source time.Time
 	if ws {
 		event, ok := atMS(row, "E")
-		if !ok || event.Before(start) || event.After(observed) {
+		if !ok || event.Before(start) || event.After(limit) {
 			return c, fmt.Errorf("invalid candle event time")
 		}
 		source = event

@@ -247,11 +247,11 @@ func (l *L3) ingest(route int, epoch, generation uint64, raw []byte, observed ti
 			return nil
 		}
 	}
-	if observed.After(now) {
+	if observed.IsZero() || observed.After(now) {
 		return domain.ErrConflict
 	}
 	if route == 0 {
-		a, err := parseAggTrade(row, observed)
+		a, err := parseAggTrade(row, sourceTimeLimit(observed, now))
 		if err != nil || textAt(row, "e") != "aggTrade" {
 			t.flow.reset("invalid_aggregate_trade")
 			t.flowGaps++
@@ -259,11 +259,16 @@ func (l *L3) ingest(route int, epoch, generation uint64, raw []byte, observed ti
 			l.notify(t, route)
 			return nil
 		}
-		accepted, gap := t.flow.apply(a, now)
+		available := l.engine.clock.Now()
+		if available.Before(now) {
+			return domain.ErrConflict
+		}
+		accepted, gap := t.flow.apply(a, available)
 		if gap {
 			t.flowGaps++
 		}
 		if accepted {
+			t.flow.lastObserved = observed
 			t.flowAccepted++
 			r.Accepted++
 		} else if gap {
@@ -272,7 +277,7 @@ func (l *L3) ingest(route int, epoch, generation uint64, raw []byte, observed ti
 			r.OlderOrDuplicate++
 		}
 	} else {
-		x, err := parseDepthDiff(row, observed)
+		x, err := parseDepthDiff(row, sourceTimeLimit(observed, now))
 		if err != nil || textAt(row, "e") != "depthUpdate" {
 			t.depth.reset("invalid_depth_update")
 			t.depthGaps++
@@ -284,7 +289,12 @@ func (l *L3) ingest(route int, epoch, generation uint64, raw []byte, observed ti
 			r.OlderOrDuplicate++
 			return nil
 		}
-		if !t.depth.apply(x, now) {
+		available := l.engine.clock.Now()
+		if available.Before(now) {
+			return domain.ErrConflict
+		}
+		x.observed = observed
+		if !t.depth.apply(x, available) {
 			t.depthGaps++
 			r.Rejected++
 		} else {

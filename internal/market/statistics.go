@@ -90,7 +90,7 @@ func parseStats(d Dataset, c Contract, raw []byte, observed, available time.Time
 	seen := map[int64]bool{}
 	for _, r := range rs {
 		at, ok := atMS(r, def.timeField)
-		if !ok || at.After(observed) || seen[at.UnixMilli()] {
+		if !ok || at.After(sourceTimeLimit(observed, available)) || seen[at.UnixMilli()] {
 			return nil, fmt.Errorf("invalid/duplicate statistic timestamp")
 		}
 		seen[at.UnixMilli()] = true

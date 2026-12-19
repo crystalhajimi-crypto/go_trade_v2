@@ -40,19 +40,21 @@ type FlowView struct {
 	Segment      uint64               `json:"segment"`
 	SegmentStart domain.Timestamp     `json:"segment_start"`
 	AvailableAt  domain.Timestamp     `json:"available_at"`
+	ObservedAt   domain.Timestamp     `json:"observed_at"`
 	Partial      bool                 `json:"partial"`
 	Last         *AggTrade            `json:"last,omitempty"`
 	CVD          domain.Decimal       `json:"observed_segment_cvd_base"`
 	Buckets      []FlowBucket         `json:"observed_minute_buckets,omitempty"`
 }
 type flowCache struct {
-	last      *AggTrade
-	available time.Time
-	start     time.Time
-	segment   uint64
-	cv        domain.Decimal
-	buckets   [flowMinutes]FlowBucket
-	reason    string
+	last         *AggTrade
+	lastObserved time.Time
+	available    time.Time
+	start        time.Time
+	segment      uint64
+	cv           domain.Decimal
+	buckets      [flowMinutes]FlowBucket
+	reason       string
 }
 
 func l3ID(row any, key string) (int64, bool) {
@@ -162,6 +164,7 @@ func (f *flowCache) view(key domain.InstrumentKey, asOf time.Time, generation ui
 	v.Quality = domain.QualityKnown
 	v.SegmentStart = timestamp(f.start)
 	v.AvailableAt = timestamp(f.available)
+	v.ObservedAt = timestamp(f.lastObserved)
 	a := *f.last
 	v.Last = &a
 	v.CVD = f.cv

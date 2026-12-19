@@ -99,20 +99,22 @@ type routeState struct {
 	Unlisted         uint64 `json:"unlisted"`
 }
 type EngineStatus struct {
-	CatalogAt              domain.Timestamp   `json:"catalog_at"`
-	CatalogReady           bool               `json:"catalog_ready"`
-	Symbols                int                `json:"symbols"`
-	Quarantined            int                `json:"quarantined"`
-	Subscriptions          int                `json:"subscriptions"`
-	CacheBudgetBytes       int64              `json:"cache_budget_bytes"`
-	ReservedBytes          int64              `json:"reserved_bytes"`
-	MaxSymbols             int                `json:"max_symbols"`
-	Market                 routeState         `json:"market"`
-	Public                 routeState         `json:"public"`
-	Fresh                  map[Dataset]int    `json:"fresh_symbols"`
-	AcceptedByDataset      map[Dataset]uint64 `json:"accepted_by_dataset"`
-	CatalogRefreshFailures uint64             `json:"catalog_refresh_failures"`
-	Running                bool               `json:"running"`
+	ClockGate               ClockGateStatus    `json:"clock_gate"`
+	ClockQueueReservedBytes int64              `json:"clock_queue_reserved_bytes"`
+	CatalogAt               domain.Timestamp   `json:"catalog_at"`
+	CatalogReady            bool               `json:"catalog_ready"`
+	Symbols                 int                `json:"symbols"`
+	Quarantined             int                `json:"quarantined"`
+	Subscriptions           int                `json:"subscriptions"`
+	CacheBudgetBytes        int64              `json:"cache_budget_bytes"`
+	ReservedBytes           int64              `json:"reserved_bytes"`
+	MaxSymbols              int                `json:"max_symbols"`
+	Market                  routeState         `json:"market"`
+	Public                  routeState         `json:"public"`
+	Fresh                   map[Dataset]int    `json:"fresh_symbols"`
+	AcceptedByDataset       map[Dataset]uint64 `json:"accepted_by_dataset"`
+	CatalogRefreshFailures  uint64             `json:"catalog_refresh_failures"`
+	Running                 bool               `json:"running"`
 }
 
 // Engine owns a single active universe and one latest record per L1 dataset.
@@ -120,6 +122,8 @@ type EngineStatus struct {
 type Engine struct {
 	mu                     sync.Mutex
 	clock                  domain.Clock
+	clockGate              clockGate
+	clockReserve           int64
 	budgetBytes            int64
 	l2Reserve              int64
 	l3Reserve              int64
@@ -369,6 +373,7 @@ func (e *Engine) ingest(route int, generation uint64, raw []byte, observed time.
 		return domain.ErrConflict
 	}
 	c := e.caps[stream]
+	limit := sourceTimeLimit(observed, now)
 	for _, row := range rs {
 		s := symbolAt(row, c.SymbolPath)
 		typ, exists := lookup(row, c.TypePath)
@@ -398,7 +403,7 @@ func (e *Engine) ingest(route int, generation uint64, raw []byte, observed time.
 		if d == Book && !eventOK {
 			event, eventOK = atMS(row, "T")
 		}
-		if !eventOK || event.After(observed) {
+		if !eventOK || event.After(limit) {
 			r.Rejected++
 			if n != nil {
 				if _, idx, ok := routeFor(d); ok {
@@ -409,6 +414,9 @@ func (e *Engine) ingest(route int, generation uint64, raw []byte, observed time.
 			continue
 		}
 		if d == Metadata {
+			if e.clock.Now().Before(now) {
+				return domain.ErrConflict
+			}
 			// A contract event is not a complete metadata replacement. Quarantine
 			// matching instruments even on status/type changes until REST confirms.
 			// For unknown identity, only an explicit UM event may request refresh.
@@ -452,7 +460,7 @@ func (e *Engine) ingest(route int, generation uint64, raw []byte, observed time.
 				seq, _ = num.Int64()
 			}
 			valid = valid && seq > 0
-			if trade, ok := atMS(row, "T"); ok && trade.After(observed) {
+			if trade, ok := atMS(row, "T"); ok && trade.After(limit) {
 				valid = false
 			}
 		}
@@ -469,7 +477,7 @@ func (e *Engine) ingest(route int, generation uint64, raw []byte, observed time.
 				valid = valid && nonnegative(exact(row, p))
 			}
 			for _, p := range []string{"O", "C"} {
-				if t, ok := atMS(row, p); ok && t.After(observed) {
+				if t, ok := atMS(row, p); ok && t.After(limit) {
 					valid = false
 				}
 			}
@@ -524,6 +532,13 @@ func (e *Engine) ingest(route int, generation uint64, raw []byte, observed time.
 			}
 			values = append(values, Value{Name: normalizedName(d, f.Path), SourceField: f.Path, Kind: f.Kind, Unit: f.Unit, Quality: quality, Reason: f.Reason, Value: f.Value})
 		}
+		available := e.clock.Now()
+		if available.Before(now) {
+			return domain.ErrConflict
+		}
+		if previous, ok := old.times.AvailableAt.Time(); ok && old.generation == generation && available.Before(previous) {
+			return domain.ErrConflict
+		}
 		if d == Liquidation {
 			if old.generation != generation {
 				n.buckets = [bucketCount]LiquidationBucket{}
@@ -540,7 +555,6 @@ func (e *Engine) ingest(route int, generation uint64, raw []byte, observed time.
 				bucket.SellMessages++
 			}
 		}
-		available := e.clock.Now()
 		*old = record{times: domain.EvidenceTimes{EventTime: timestamp(event), SourceTime: timestamp(event), ObservedAt: timestamp(observed), CollectedAt: timestamp(observed), ProcessedAt: timestamp(available), AvailableAt: timestamp(available)}, event: event, generation: generation, sequence: seq, digest: digest, fields: values}
 		r.Accepted++
 		e.accepted[d]++
@@ -690,7 +704,7 @@ func (e *Engine) Status() EngineStatus {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.clock.Now()
-	s := EngineStatus{Running: e.running, CatalogRefreshFailures: e.catalogRefreshFailures, AcceptedByDataset: make(map[Dataset]uint64, len(e.accepted)), CatalogAt: timestamp(e.catalogAt), CatalogReady: e.catalogReady(now), Symbols: len(e.entries), Subscriptions: len(e.subs), CacheBudgetBytes: e.budgetBytes, ReservedBytes: e.l2Reserve + e.l3Reserve + int64(len(e.entries)*symbolReserve+len(e.subs)*readerReserve), MaxSymbols: e.maxSymbols, Market: e.routes[0], Public: e.routes[1], Fresh: map[Dataset]int{Mark: 0, Ticker: 0, Book: 0, Liquidation: 0}}
+	s := EngineStatus{ClockGate: e.clockGate.status(), ClockQueueReservedBytes: e.clockReserve, Running: e.running, CatalogRefreshFailures: e.catalogRefreshFailures, AcceptedByDataset: make(map[Dataset]uint64, len(e.accepted)), CatalogAt: timestamp(e.catalogAt), CatalogReady: e.catalogReady(now), Symbols: len(e.entries), Subscriptions: len(e.subs), CacheBudgetBytes: e.budgetBytes, ReservedBytes: e.clockReserve + e.l2Reserve + e.l3Reserve + int64(len(e.entries)*symbolReserve+len(e.subs)*readerReserve), MaxSymbols: e.maxSymbols, Market: e.routes[0], Public: e.routes[1], Fresh: map[Dataset]int{Mark: 0, Ticker: 0, Book: 0, Liquidation: 0}}
 	for d, count := range e.accepted {
 		s.AcceptedByDataset[d] = count
 	}
