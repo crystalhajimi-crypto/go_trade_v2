@@ -489,3 +489,10 @@ go run ./cmd/marketengine -symbols BTCUSDT -integrated -stats
 ### 下一步
 
 用户仅从 M02 工作树 fast-forward、全仓 test/vet/build、dry-run。经00/M01确认共享 IP 预算及保护状态允许后，单次 BTCUSDT `marketengine -live -symbols BTCUSDT -integrated -duration 120s -heartbeat 10s`（暂不加 stats）。检查 clock_gate 与各层真实 accepted/rejected、fresh、depth snapshot/bridge、完整采样、shutdown_clean 和退出码；若出现超限时差/队列溢出/等待失败，记录证据与恢复，不提高阈值或立即盲重试。仅校时或 mock 通过不构成真实验收；D8 仍待复测，PR #18 Draft、Issue #3 Open，不合并 main。
+
+### 2026-12-19 · V2.7 用户 Windows 120 秒真实联合短测通过（BTCUSDT，无 stats）
+
+- 用户独立 M02 worktree fast-forward 到 `7143552`，可见 11 个测试包均 ok（含 market 6.713s），vet/build 未显示报错但未逐个附退出码。真实命令 `marketengine -live -symbols BTCUSDT -integrated -duration 120s -heartbeat 10s`：UTC 13:41:06.5438377–13:43:06.5461119，120002ms，119次观测、68次完整、last_complete=true、status=samples_observed、termination=duration_elapsed、shutdown_clean=true、退出0。约前51s预热，之后心跳完整采样持续增长；五路均建立一次连接，运行中0断开，结束各正常释放，非故障重连。判定本次限定品种和功能范围的真实联合短测通过，非完整 D8 或 24h 稳定性验收。
+- 目录828、隔离0，最后运行时 mark 828/ticker 576/book 691/观测强平10品种新鲜；最终 L1 market 接受108212（mark94129/ticker14062/强平21）、拒绝0、CM排除3540、非活跃目录17893；public 10651/0、CM排除361。L2 WS172/0，REST2/0失败；最终运行观察含1440根闭合分钟、无冲突、两条WS确认收盘、1m/5m/15m/1h/4h最近3周期完整，回补累计2880条（含重复）。未加 stats，不能认定统计数据已通过。L3 flow1147/0、gap0、segment1；depth970/2拒绝，记录2次 gap，snapshot REST1/0失败，末次 depth_quality=known、有有效 update ID；缺口原因未从汇总确认，不宣称深度零缺口或完整历史深度。两层 protection_stops=0。
+- clock_gate 延迟/超时/超限/队列溢出/等待失败均0，最大单路保留229376 bytes/49帧；本次校时后实际无观察到的正时间领先，确认正常时钟路径可用，不是人为偏差实机容错复测。逻辑预留峰值83820544/536870912 bytes，退出 clock_queue_reserved_bytes=0、L2/L3引用和目标0；采样 HeapAlloc峰值20755488、HeapSys峰值33128448、goroutine峰值19/最终3；不是实际 RSS 或24h资源证据。
+- V2.7 Actions push 50494083057 completed/success；PR 50494087018 completed/failure，Windows job success，Ubuntu `Test, vet and build` 的 `TestL2LiveSharedStreamBackfillAndRESTRelease` 等待 mock L2 条件超时（2.01s）；须复核并确保 PR CI 通过，不能将用户真实短测替代 CI。后续协调共享预算，单独统计、历史实际归档校验/同口径对账及真实恢复，再安排24h；D8、Issue #3、PR #18 状态不变。本次只记录已有证据，无代码或其他模块修改、无新的交易所请求。
