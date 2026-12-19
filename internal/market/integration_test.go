@@ -28,6 +28,7 @@ func TestIntegratedSharedRoutesRecoveryAndGlobalProtection(t *testing.T) {
 }
 
 func testIntegratedSharedRoutes(t *testing.T, sourceLead time.Duration) {
+	clock := newLiveFixtureClock()
 	var connections [5]atomic.Int32
 	var backfills, snapshots, protections atomic.Int32
 	flowSockets := make(chan *websocket.Conn, 4)
@@ -54,7 +55,7 @@ func testIntegratedSharedRoutes(t *testing.T, sourceLead time.Duration) {
 		case "/fapi/v1/openInterest":
 			protections.Add(1)
 			w.Header().Set("X-MBX-USED-WEIGHT-1M", "300")
-			_, _ = w.Write(fixtureStat(OpenInterest, "BTCUSDT", time.Now().UTC()))
+			_, _ = w.Write(fixtureStat(OpenInterest, "BTCUSDT", clock.Now()))
 			return
 		}
 		route, ok := map[string]int{"/market": 0, "/public": 1, "/target": 2, "/flow": 3, "/depth": 4}[r.URL.Path]
@@ -68,7 +69,7 @@ func testIntegratedSharedRoutes(t *testing.T, sourceLead time.Duration) {
 			return
 		}
 		defer c.Close()
-		now := time.Now().UTC().Add(sourceLead)
+		now := clock.Now().Add(sourceLead)
 		send := func(raw []byte) {
 			if err := c.WriteMessage(websocket.TextMessage, raw); err != nil {
 				t.Error(err)
@@ -100,7 +101,7 @@ func testIntegratedSharedRoutes(t *testing.T, sourceLead time.Duration) {
 		}
 	}))
 	defer srv.Close()
-	e, err := NewEngine(domain.RealClock{}, 512)
+	e, err := NewEngine(clock, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +179,7 @@ func testIntegratedSharedRoutes(t *testing.T, sourceLead time.Duration) {
 		}
 	}
 	fc := receiveFlow()
-	if err := fc.WriteMessage(websocket.TextMessage, aggFrame(k.Symbol, 1, time.Now().UTC().Add(sourceLead), false, "1")); err != nil {
+	if err := fc.WriteMessage(websocket.TextMessage, aggFrame(k.Symbol, 1, clock.Now().Add(sourceLead), false, "1")); err != nil {
 		t.Fatal(err)
 	}
 	waitL2(t, func() bool {
@@ -211,7 +212,7 @@ func testIntegratedSharedRoutes(t *testing.T, sourceLead time.Duration) {
 	if l3.ReadFlow(k, e.clock.Now()).Quality == domain.QualityKnown {
 		t.Fatal("old generation flow exposed")
 	}
-	if err := fc2.WriteMessage(websocket.TextMessage, aggFrame(k.Symbol, 4, time.Now().UTC().Add(sourceLead), false, "2")); err != nil {
+	if err := fc2.WriteMessage(websocket.TextMessage, aggFrame(k.Symbol, 4, clock.Now().Add(sourceLead), false, "2")); err != nil {
 		t.Fatal(err)
 	}
 	waitL2(t, func() bool { return l3.ReadFlow(k, e.clock.Now()).Quality == domain.QualityKnown })

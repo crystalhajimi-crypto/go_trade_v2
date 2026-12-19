@@ -496,3 +496,29 @@ go run ./cmd/marketengine -symbols BTCUSDT -integrated -stats
 - 目录828、隔离0，最后运行时 mark 828/ticker 576/book 691/观测强平10品种新鲜；最终 L1 market 接受108212（mark94129/ticker14062/强平21）、拒绝0、CM排除3540、非活跃目录17893；public 10651/0、CM排除361。L2 WS172/0，REST2/0失败；最终运行观察含1440根闭合分钟、无冲突、两条WS确认收盘、1m/5m/15m/1h/4h最近3周期完整，回补累计2880条（含重复）。未加 stats，不能认定统计数据已通过。L3 flow1147/0、gap0、segment1；depth970/2拒绝，记录2次 gap，snapshot REST1/0失败，末次 depth_quality=known、有有效 update ID；缺口原因未从汇总确认，不宣称深度零缺口或完整历史深度。两层 protection_stops=0。
 - clock_gate 延迟/超时/超限/队列溢出/等待失败均0，最大单路保留229376 bytes/49帧；本次校时后实际无观察到的正时间领先，确认正常时钟路径可用，不是人为偏差实机容错复测。逻辑预留峰值83820544/536870912 bytes，退出 clock_queue_reserved_bytes=0、L2/L3引用和目标0；采样 HeapAlloc峰值20755488、HeapSys峰值33128448、goroutine峰值19/最终3；不是实际 RSS 或24h资源证据。
 - V2.7 Actions push 50494083057 completed/success；PR 50494087018 completed/failure，Windows job success，Ubuntu `Test, vet and build` 的 `TestL2LiveSharedStreamBackfillAndRESTRelease` 等待 mock L2 条件超时（2.01s）；须复核并确保 PR CI 通过，不能将用户真实短测替代 CI。后续协调共享预算，单独统计、历史实际归档校验/同口径对账及真实恢复，再安排24h；D8、Issue #3、PR #18 状态不变。本次只记录已有证据，无代码或其他模块修改、无新的交易所请求。
+
+## 2026-12-19 · V2.7.1 集中专项验收工具与 CI 回归（Issue #3）
+
+- 继续冻结业务功能；保持已通过的 V2.7 120s BTCUSDT 基础联合短测证据，不要求重新运行该短测。修复 CI 模拟测试对宿主真实 UTC 分钟边界的依赖：L2 共享流测试与五路集成测试共用锚定在固定 UTC 分钟内的测试时钟，仍按实际单调经过时间推进，+578ms 来源领先、真实 localhost HTTP/WS、等待超时、重连和保护断言均不削弱；生产时钟、窗口及限流逻辑不改。旧 PR 超时与分钟边界竞态相符（一次回补只返回请求时最后一根闭合分钟，等待 OI 期间可能跨入下一分钟）；未取得失败时刻逐条 mock 数据，不能断言旧 CI 唯一根因。CI 新运行结果待观察。
+- `markethistory` 成功完整 K线读取的 manifest 新增 `normalized_format=m02-normalized-1m-v1`、`normalized_sha256`。对已验证、严格时间顺序的 1m 数据流增量哈希：trade 为 UTC 开收盘 Unix ms 及精确十进制 OHLC、base/quote volume、trade count、taker buy base/quote；mark/index 为 UTC 开收盘时间和精确 OHLC（不编造交易量）。JSON 字段和规范十进制编码固定，来源、ZIP/REST 原始 SHA、ObservedAt/AvailableAt 排除于值比较但原报告仍保留。相同 dataset、identifier、UTC 半开范围及格式、完整 row count 均核对后才能比较摘要。仅 complete、全覆盖、清理成功、非空输出摘要；缺口、部分、失败、计划、agg trade 不输出摘要。不保留或打印原始行，对既有 HistoryReader/契约、原始证据语义、预算和网络策略不作修改。不同摘要表示规范化值不一致，不能判通过。
+- Linux Go 1.25.0 实际执行：全仓 12 包 `go test -mod=readonly -cover ./...` 成功（market 82.0%、markethistory 69.0%）；`go vet -mod=readonly ./...`、`go build -mod=readonly ./...`、`go mod verify` 成功；market 及 marketengine、marketprobe、markethistory race 成功；两个 UTC 锚定的 mock 测试连续 5 轮通过；Windows amd64 market test binary、markethistory cross build 成功。摘要专项覆盖三类 K线、相同精度归一、跨 chunk 一致、不同值不匹配、缺口/部分/失败/未清理抑制摘要；原有故障注入覆盖本机模拟 WS 断开后新 generation 和旧值失效、恢复重新预热、深度缺口/快照桥接、共享保护、队列溢出、历史 orphan 清理。上述为开发机真实运行的离线/localhost 验证，不是新交易所实测。
+
+### 一次性真机专项运行入口
+
+仅在独立 M02 worktree，确认 M01 未联网或 M00 明确协调共享 IP 安全预算窗口且没有待解除保护后，执行：
+
+```powershell
+cd D:\Projects\go_trade_v2_m02
+git branch --show-current
+git pull --ff-only
+git log -1 --oneline
+.\scripts\m02-special-acceptance.ps1 -SharedBudgetConfirmed
+```
+
+参数若省略，脚本只执行离线检查和编译，不进行真实网络请求。脚本必须在指定 M02 分支运行，不切换分支。每次创建独立 `audit-output/m02-special-<UTC stamp>`，保存 summary.txt、各阶段 JSON 和 stderr 日志；逐步验证 exit code，任何失败立即停止，不自动重试、不移除保护、不更改 M01。PowerShell 脚本在当前 Linux 开发环境无 PowerShell，尚未本机解释执行，需 Windows 实际回传验证；底层 Go 程序与 mock 已验证。正常运行顺序：
+
+1. 全仓 test/vet/build；有界模拟恢复和保护 3 轮；编译两个 M02 CLI。
+2. BTCUSDT 单标的 L1/L2 + stats 180s，不重复 L3 短测，不并发其他 M02 命令。要求 8 个统计数据集均有非空 known 最新窗口、完整最后观测、正常到期/干净退出、零保护停止；保存完整诊断（普通失败和采样质量仍需审计）。
+3. 成功后空闲 60s，再按 trade_klines、mark_klines、index_klines 分别读取 archive 和 REST，区间 UTC 2026-12-14 00:00 至 2026-12-15 00:00（北京时间 12-14 08:00 至 12-15 08:00）；每种要求 1440 根、无缺口、归档 checksum/CRC、临时清理、两份规范化摘要相同。进程间至少 5s 间隔，不并行，不将原始 ZIP 哈希与 REST raw 哈希直接比较。若源不可达、历史范围不可得或两源确有差异，保留真实失败，不补值。
+4. agg_trades 同日归档只读校验；checksum/CRC、非空观察、无已观察 ID 缺口、预算和清理检查。状态只能为 observed，不是完整市场成交证明，REST 历史 aggTrade 对账仍未实现且不擅自扩展。
+5. 输出 SPECIAL_BATCH_OK 仅表示以上专项通过，仍须审阅日志。实际交易所重连需独立安全证据（24h 自然断线时审阅 generation、重新预热及恢复；无断线则标记未观测，不能把退出当重连），不人为断开影响 M01/共享网络。其后由 M00/01 协调另一安全测试时段进行 M02 24h（不自动启动），保存心跳、RSS/PrivateMemory、磁盘和最终证据。D8 未通过、Issue #3 Open / PR #18 Draft。无新真实交易所请求或公共契约、M01 改动。

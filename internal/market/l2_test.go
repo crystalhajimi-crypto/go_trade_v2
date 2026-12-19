@@ -300,7 +300,21 @@ func waitL2(t *testing.T, fn func() bool) {
 	}
 	t.Fatal("timed out waiting for mock L2 condition")
 }
+
+// Pin the mock feed and engine to the same mid-minute UTC origin while
+// allowing real elapsed time for the clock gate, network and timeout tests.
+type liveFixtureClock struct {
+	start time.Time
+}
+
+func newLiveFixtureClock() liveFixtureClock { return liveFixtureClock{start: time.Now()} }
+
+func (c liveFixtureClock) Now() time.Time {
+	return time.Date(2025, 1, 2, 12, 0, 15, 0, time.UTC).Add(time.Since(c.start))
+}
+
 func TestL2LiveSharedStreamBackfillAndRESTRelease(t *testing.T) {
+	clock := newLiveFixtureClock()
 	var targeted, backfills, oiCalls atomic.Int32
 	up := websocket.Upgrader{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -328,7 +342,7 @@ func TestL2LiveSharedStreamBackfillAndRESTRelease(t *testing.T) {
 				return
 			}
 			defer c.Close()
-			now := time.Now().UTC()
+			now := clock.Now()
 			if err = c.WriteMessage(websocket.TextMessage, wsBar("BTCUSDT", now.Truncate(time.Minute), now, false, "1")); err != nil {
 				return
 			}
@@ -348,13 +362,13 @@ func TestL2LiveSharedStreamBackfillAndRESTRelease(t *testing.T) {
 			_, _ = w.Write([]byte("[" + fixtureBar(at, "1") + "]"))
 		case "/fapi/v1/openInterest":
 			oiCalls.Add(1)
-			_, _ = w.Write(fixtureStat(OpenInterest, "BTCUSDT", time.Now().UTC().Add(578*time.Millisecond)))
+			_, _ = w.Write(fixtureStat(OpenInterest, "BTCUSDT", clock.Now().Add(578*time.Millisecond)))
 		default:
 			w.WriteHeader(404)
 		}
 	}))
 	defer srv.Close()
-	e, _ := NewEngine(domain.RealClock{}, 512)
+	e, _ := NewEngine(clock, 512)
 	l, _ := e.EnableL2(1)
 	s := binanceLiveSource()
 	s.catalogURL = srv.URL + "/catalog"

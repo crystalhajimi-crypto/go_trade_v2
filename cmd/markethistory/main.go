@@ -105,6 +105,7 @@ func run(parent context.Context, args []string, out, stderr io.Writer) int {
 		return 2
 	}
 	code := 0
+	digest := newCandleDigest(q)
 	if *fetch {
 		lease, leaseErr := market.AcquireNetworkLease("cache")
 		if leaseErr != nil {
@@ -113,15 +114,18 @@ func run(parent context.Context, args []string, out, stderr io.Writer) int {
 			defer lease.Close()
 			ctx, cancel := context.WithTimeout(parent, *duration)
 			defer cancel()
-			// The CLI deliberately emits only manifest metadata. Consumers of
-			// the package receive bounded data chunks via the Read callback.
-			r, err = h.Read(ctx, q, func(ctx context.Context, _ market.HistoryChunk) error { return ctx.Err() })
+			// Hash normalized candle values during streaming; never emit raw rows.
+			r, err = h.Read(ctx, q, digest.consume)
 			if err != nil {
 				code = 1
 			}
 		}
 	}
-	if err = enc.Encode(r); err != nil {
+	report := digest.result(r)
+	if *fetch && code == 0 && q.Dataset != market.HistoryAggTrades && r.Status == "complete" && report.NormalizedSHA256 == "" {
+		report.Status, report.Reason, code = "failed", "normalized candle coverage mismatch", 1
+	}
+	if err = enc.Encode(report); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
