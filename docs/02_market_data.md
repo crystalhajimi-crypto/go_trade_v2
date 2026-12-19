@@ -445,3 +445,10 @@ go run ./cmd/marketengine -symbols BTCUSDT -integrated -stats
 - V2.6 push [50295894704](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/50295894704) / PR [50295900336](https://github.com/crystalhajimi-crypto/go_trade_v2/actions/runs/50295900336) completed/success，Ubuntu 与 Windows test/vet/build、Ubuntu race 成功。Issue #3 保持 Open、PR #18 Draft。
 - 用户提供 M01 V1.8 收尾信息：历史迁移对账、准入、排行榜、深采、雷达、共享限流、跨页重复专项和修复后30min通过，最终审计/退出码及72h仍待完成（M01 自身正式验收由01/00负责；Issue #2 当日仍 Open）。M02 进入 D8 集中真实验收准备，功能冻结，并不要求等待 M01 完整72h。但是不把“共享限流通过”解读成跨 M01/M02 IP 预算已统一或当前无联网进程。
 - 首轮仅 BTCUSDT L1/L2/L3 120s、不加 stats；须确认 M01 未实际联网且共享出口安全预算/保护状态允许，或由00明确协调独立预算时段。若 M01 正进行72h稳定性测试，不擅自停其进程，不自行并发联网。记录终端最后完整 JSON、stderr heartbeat、真实退出码；保护停止立即结束，不改变阈值、不自动重试。通过后再逐项统计、官方历史归档与同口径对账、故障恢复、24h 测试。此次仅记录已有证据，未执行新的网络调用，不改任何代码、公共契约或其他模块。
+
+### 2026-12-19 · 首轮真实联合验收失败（Windows，BTCUSDT，未启用 stats）
+
+- 用户真实运行 `marketengine -live -symbols BTCUSDT -integrated -duration 120s -heartbeat 10s`，代码基线 49bc603，文档 HEAD 14d8911。UTC 13:05:02.937 至 13:07:02.950，120012ms、120次采样、complete=0、status=observation_incomplete、退出码1；duration_elapsed 且 shutdown_clean=true。828活跃合约，五路连接各建立1次，运行心跳无中途断线；最后状态均已关闭、L2/L3目标及引用归零。最后跨层采样靠近退出，与 L2/L3 关闭可能交错；不能用其 connected=false 证明运行中断线。
+- L1 market 接受12032（mark 3010、ticker 9021、强平1）、拒绝114299，CM排除3564；public 接受0、拒绝11133、CM排除417。最后运行中 L1 freshness mark/book=0，ticker=513；L2 REST=2、失败0、回补2880行（含重复回补，最终1439闭合槽、冲突0），WS接受0/拒绝271，invalid_ws_sample；L3 flow接受569/拒绝2722，depth接受1/拒绝970，depth REST snapshot=0、两层 protection_stops=0。不能宣称真实数据验收通过。
+- 采样 HeapAlloc 峰值11300584 bytes、最终6843968，HeapSys峰值20709376、逻辑预留36634624/536870912 bytes，goroutine峰值15、最终3。仅120s短时采样，不是实际RSS或长期稳定性证明。
+- 初步代码复核：L1/L2/L3 都严格拒绝事件时间晚于本机接收时刻；本机时钟偏慢可造成多路同时高拒绝，深度缓存反复失效可能导致无有效缓冲供快照调度，但当前汇总缺少具体拒绝原因/时间差，根因未确认。下一步仅现有 marketprobe 单次 server_time 探测（先确认共享出口及现有限流保护允许），核对服务器时间与本机 started_at/observed_at 及 Windows 时间同步状态。若确认偏差先校正时钟后再验证；若未证实继续细分字段/时间/序列拒绝证据。不得放宽未来数据判断、补造可用时间、扩大限流阈值或盲目重试。本记录仅文档，无业务代码修改、无额外联网采集。D8 仍失败待修复，长测/归档验收继续待安排。
