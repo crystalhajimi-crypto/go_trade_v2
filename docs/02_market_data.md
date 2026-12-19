@@ -452,3 +452,9 @@ go run ./cmd/marketengine -symbols BTCUSDT -integrated -stats
 - L1 market 接受12032（mark 3010、ticker 9021、强平1）、拒绝114299，CM排除3564；public 接受0、拒绝11133、CM排除417。最后运行中 L1 freshness mark/book=0，ticker=513；L2 REST=2、失败0、回补2880行（含重复回补，最终1439闭合槽、冲突0），WS接受0/拒绝271，invalid_ws_sample；L3 flow接受569/拒绝2722，depth接受1/拒绝970，depth REST snapshot=0、两层 protection_stops=0。不能宣称真实数据验收通过。
 - 采样 HeapAlloc 峰值11300584 bytes、最终6843968，HeapSys峰值20709376、逻辑预留36634624/536870912 bytes，goroutine峰值15、最终3。仅120s短时采样，不是实际RSS或长期稳定性证明。
 - 初步代码复核：L1/L2/L3 都严格拒绝事件时间晚于本机接收时刻；本机时钟偏慢可造成多路同时高拒绝，深度缓存反复失效可能导致无有效缓冲供快照调度，但当前汇总缺少具体拒绝原因/时间差，根因未确认。下一步仅现有 marketprobe 单次 server_time 探测（先确认共享出口及现有限流保护允许），核对服务器时间与本机 started_at/observed_at 及 Windows 时间同步状态。若确认偏差先校正时钟后再验证；若未证实继续细分字段/时间/序列拒绝证据。不得放宽未来数据判断、补造可用时间、扩大限流阈值或盲目重试。本记录仅文档，无业务代码修改、无额外联网采集。D8 仍失败待修复，长测/归档验收继续待安排。
+
+### 2026-12-19 · Windows 校时后单次 server_time 验证
+
+- Windows 管理员 PowerShell 启动 W32Time、`w32tm /resync` 成功，状态来源 time.windows.com；root dispersion 约 8.348s（不是已测时钟偏差）。
+- 校时后用户单次 `marketprobe -scope rest -only server_time -live`：UTC 请求开始 13:13:54.7695191Z、接收 13:13:55.3569649Z、源 serverTime=1797686035797（13:13:55.797Z）；HTTP 200、weight=1、sample_valid、1 valid/0 invalid。源报告时间仍领先本机接收约 440ms；校时前同类探测约 434ms，故不能据服务启动或单次结构校验认为偏差已消除。该差值不是精确 NTP offset；不能仅凭交易所端点判定哪一侧 UTC 不准，也不能证明所有拒绝皆由时钟造成。
+- 下一步先只读核对本机相对独立 NTP 源的 offset（`w32tm /stripchart /computer:time.windows.com /samples:5 /dataonly`，再对 time.cloudflare.com），区分系统时钟偏差与来源时钟偏差；期间不重复 Binance 联合验收、不启动长期测试、不改 M01 或公共时间契约。事件/接收/可用 UTC 语义保持严格，展示可转北京时间 UTC+8，不能依赖机器所在地时区。若确认来源与标准 UTC 的持续偏差，需要先由00协调时间语义及修复边界；不可直接将 event_time 替换为 observed_at、加宽未来判断或虚构可用性。D8 仍未通过，本次仅追加证据，未改代码、未执行新交易所请求。
