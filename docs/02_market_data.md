@@ -458,3 +458,8 @@ go run ./cmd/marketengine -symbols BTCUSDT -integrated -stats
 - Windows 管理员 PowerShell 启动 W32Time、`w32tm /resync` 成功，状态来源 time.windows.com；root dispersion 约 8.348s（不是已测时钟偏差）。
 - 校时后用户单次 `marketprobe -scope rest -only server_time -live`：UTC 请求开始 13:13:54.7695191Z、接收 13:13:55.3569649Z、源 serverTime=1797686035797（13:13:55.797Z）；HTTP 200、weight=1、sample_valid、1 valid/0 invalid。源报告时间仍领先本机接收约 440ms；校时前同类探测约 434ms，故不能据服务启动或单次结构校验认为偏差已消除。该差值不是精确 NTP offset；不能仅凭交易所端点判定哪一侧 UTC 不准，也不能证明所有拒绝皆由时钟造成。
 - 下一步先只读核对本机相对独立 NTP 源的 offset（`w32tm /stripchart /computer:time.windows.com /samples:5 /dataonly`，再对 time.cloudflare.com），区分系统时钟偏差与来源时钟偏差；期间不重复 Binance 联合验收、不启动长期测试、不改 M01 或公共时间契约。事件/接收/可用 UTC 语义保持严格，展示可转北京时间 UTC+8，不能依赖机器所在地时区。若确认来源与标准 UTC 的持续偏差，需要先由00协调时间语义及修复边界；不可直接将 event_time 替换为 observed_at、加宽未来判断或虚构可用性。D8 仍未通过，本次仅追加证据，未改代码、未执行新交易所请求。
+
+### 2026-12-19 · 独立 NTP 交叉验证确认本机时钟偏慢
+
+- 用户在管理员 PowerShell 只读检查，Windows Time 状态来源 time.windows.com，上次成功同步 13:13:02 UTC，轮询1024s。13:18:47–13:19:04 UTC，`w32tm /stripchart` 五次 time.windows.com offset +0.5791098/+0.5786266/+0.5743073/+0.5776158/+0.5786987s；五次 time.cloudflare.com +0.5785509/+0.5781264/+0.5757778/+0.5787348/+0.5791910s。两个独立源一致，十次均约 +574–579ms，本机时间偏慢约578ms。与 Binance 先前 serverTime 领先接收约440ms方向一致，支持时钟偏差是联合运行高拒绝的重要候选根因；尚未完成修复后联合实测，不能宣称所有拒绝已解释或 D8 已通过。
+- 后续由用户在确认 M01/M02 无运行任务、非组织管控时钟配置时使用 Windows Time 正常 NTP 同步，独立测量偏差收敛后再进行单次受控 Binance time 探测及短时联合回归；Windows 小偏差可能采用调频逐步修正，不能仅凭 resync 成功即通过。建议暂以两个 NTP 源连续样本绝对偏差约50ms以内作为短测启动参考门槛（不是 M00 契约或正式 SLA）。本次只追加证据，未修改任何代码、限流、时间契约、M01 或系统配置，未增加交易所请求。
