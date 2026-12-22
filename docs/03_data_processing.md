@@ -57,3 +57,55 @@ BUY/SELL不等于LONG/SHORT；可靠基线及positionSide才推导开/加/减/�
 - 恢复及质量：原始提交后推进水位；消费幂等，结果与发布指针原子切换；跨库不假设原子事务，失败后恢复与对账，不展示半成品为完整结果。报告覆盖、缺失、冲突、未支持、排除项及数量金额差异；真实样本保留定位或脱敏证据，不提交私有原始数据库。
 - 自动检查：go test ./...、go vet ./...、go build ./...、git diff --check；适用时增加固定样本、边界、确定性、故障注入及集成测试。逐来源列出样本、范围、预期、实际、差异、结论；自动检查与真实数据验收分开记录。当前全部未执行。
 - 退出：D3–D6 有真实证据且未解决差异不被隐藏；更新本模块及 Issue #4，公共进度、数据字典/契约变更由 M00 协调。D7 画像归 M04，D8 行情归 M02，不提前宣称完成。
+
+## 2026-12-23 · 正式启动及 V3.1 集中候选交付
+
+用户明确授权在 M01/M02 最终验收并行期间启动 M03；仅以实际已实现的只读数据契约开发，不以此替代上游验收。独立分支 `feature/m03-governance-v3.1`，基线 main `3415e687b3b118365b19a89e8b6b472536a2453d`（PR #16）。审阅 README、00 architecture/foundation/contracts/decisions/progress、M01/M02/M03 文档、Issue #1–#4 及以下实码：
+
+- M00 已验收，Issue #1 Closed。
+- M01 `feature/m01-integration-v1.8` / `a771f1f44b5d466db54a73ffff16577bcfa1bf0a`，PR #17 / Issue #2 Open。格式2 compact、runtime v2 schema 已合入 main；V1.8 的审计/比较、worker 修复在独立分支。A–C 有真实迁移/对账和采集证据；D 最终专项及72h仍待实际报告。历史资格、原始证据、来源时间、完整发布和已提交深采页均可作为有条件的只读输入，不假定所有历史已覆盖。
+- M02 `feature/m02-probe-v2.1` / `dd85888b57e1981acc7359e546ac6baef6fc2bf5`，V2.7.1 / PR #18 Draft / Issue #3 Open。行情读接口、订阅及历史 reader 已实现；短测不等于 D8/24h验收。M03 本批不导入该分支、不联网、不关联行情；缺失交易单位/币种不依靠品种名称推断。
+- 公共文档进度可能滞后；本批不变更公共契约、其他模块、采集/行情运行库或运行配置，交 M00 统一同步。
+
+### 本批实现与交付范围
+
+`internal/pipeline` 和 `cmd/m03audit` 新增独立回顾性加工/对账工具。**V3.1 为覆盖 V3.1–V3.5 部分核心能力及 V3.6 全量重算基线的集中开发候选，不是全部 D3–D6 验收完成。**
+
+| 能力 | 当前实现 / 防错边界 |
+|---|---|
+| 输入与身份 | 精确固定 compact format 2、runtime v2 格式及原始 SHA；只读 immutable SQLite，无 WAL/SHM/journal，完整导入、quick_check、外键、前后文件 SHA；双输入要求 lineage、import 和 runtime seed SHA 一致。来源+来源ID+稳定ID，分别保留来源资格证明指针；不跨源合并、不创造深采资格。 |
+| 证据 | compact 原始载荷解压、SHA、证据ID、导入关系检查；统计所有 legacy revision，包括 relation-only 雷达观察和缺失原始载荷，原始载荷或关联仍保存在档案。runtime 只取已提交 deep page，校验响应、指针、内容指纹、逻辑键、首次观测及行数。失败已提交前缀只保留证据，不等于完整覆盖。 |
+| 标准记录 | Binance ranking/order/position/detail/copier；911Quant trader/position/event/history。精确十进制保存报告字段，缺失/冲突/过期/单位未知显式分类；原始时间、来源时间、观测时间分开，旧历史 available_at 未知，全部结果 decision_eligible=false。同来源、身份、类别、规范 JSON 内容一致时仅一标准记录，多证据链接保留；不同内容保留修订，不能依据时间相似认定同一笔订单。 |
+| 排名 | 仅 runtime 同 90D/PNL/DESC/PUBLIC Top1000 的完整发布，逐页核验 scope、SHA、1000索引、数值及排名唯一性，首批不产生虚构生命周期；后续 enter/exit Top100、exit/return Top1000，超24小时显式 gap，事件语义是观测区间，不是精确发生时刻。旧榜单历史暂只保留证据，非完整重建。 |
+| 交易行为/仓位 | Binance 聚合订单保留相对变化；无可核验期初不合成持仓。纯函数支持已锚定的 BUY/SELL 与 BOTH/LONG/SHORT 开加减平反手及冲突；911Quant 只有同单位、明确侧、来源声明 baselineReady/complete 和 before/after 才输出单步锚定候选。来源报告 position/history 与候选结果分开，不冒充连续生命周期。 |
+| 资金 | 带单者与跟单者、margin_balance、copy_aum、equity、notional、各来源报告盈亏分别映射；无币种或费用/资金流水证据不推算净收益、真实 ROI、回撤或跨币种总和。 |
+| 重算与质量 | 结果独立 SQLite，一事务生成，不覆盖任何原库或既有发布；同目录 staging 提交、完整性检查、非覆盖硬链接原子创建。确定性业务+schema SHA、输入 SHA、版本和 publication ID；inspect 检查本地一致性，audit 独立从相同输入全量重建核对业务摘要；非历史实时 as-of reader。显式保留 coverage watermark/gap 及排除、重复和质量统计。 |
+
+私有输出表：`manifest`、`identity`、`record`（normalized JSON）、`evidence`（原始证据定位）、`ranking_publication/entry/event`、`coverage`、`input_count`；只读视图 `standard_order`、`trade_behavior`、`position_report`、`position_lifecycle_candidate`、`account_observation`、`copier_observation`、`source_record_versions`。旧记录的实际观察次数从 pinned compact 原始关联追溯，不把每个 observation 当独立交易。SHA 是一致性核验，不是外部签名。不同来源之间不合并身份、仓位、资金。
+
+### 实机运行（不干扰 M01/M02）
+
+在 Windows 的另一个工作目录建立 tracking branch；不要在 M01/M02 当前工作区切换、pull 或重新编译其运行进程。先使用已完成验收的独立静态 compact；若已有 M01 D 备份，且与该 compact seed SHA 匹配，可同时指定 `-Runtime`。**禁止直接将活跃 runtime 作为输入或使用 Copy-Item 复制活跃 WAL 库。** 没有备份就先做 archive-only；待 M01 正常完成现有测试并按 M01 文档生成独立备份，再联合加工，不为 M03 停止 M01/M02。预留临时重算及 SQLite 排序空间，避免与稳定性测试争抢磁盘/CPU；实机全量耗时与容量未测量。
+
+```powershell
+cd D:\Projects\go_trade_v2
+git fetch origin
+git worktree add --track -b feature/m03-governance-v3.1 D:\Projects\go_trade_v2_m03 origin/feature/m03-governance-v3.1
+cd D:\Projects\go_trade_v2_m03
+git branch --show-current
+git log -1 --oneline
+# M01 V1.8 文档所列 compact，仅在确认该文件为冻结档案时使用
+$archive = "D:\Projects\go_trade_v2\data\m01-business-compact-20261215.db"
+.\scripts\m03-acceptance.ps1 -Archive $archive -FrozenInputsConfirmed
+# 联合审计时另加 -Runtime <实际静态 D 备份的绝对路径>，而非当前 runtime 文件
+```
+
+脚本独立输出 `audit-output/m03-<UTC>`（已忽略 Git）：commit、test、build/inspect/audit JSON 与 research.db。CLI 也可分别运行 `go run ./cmd/m03audit build -archive <snapshot> -out <new.db>`、`inspect -out <new.db>`、`audit -archive <same snapshot> -out <new.db>`；联合输入三次应一致。脚本需要新输出文件及支持硬链接的本地文件系统（Windows NTFS / Linux）；失败不自动覆盖或重新开始采集。complete=true 表示该次加工成功；rebuild_verified=true 表示独立重算一致；real_acceptance 固定 false，不是 D3–D6 判定。质量/覆盖报告必须人工审阅。
+
+### 验收状态和下一批
+
+- 固定样本采用与实际 main 相同的 M01 DDL；检查原始证据 SHA/指针、精确小数/零与缺失、两份1000条榜单比较、来源身份与不同观测合并、未知期初与反手、短仓开加减平、跨日 gap、失败榜单排除、无效 sidecar、坏载荷、旧输出保护、取消、schema/数据篡改及独立重算。
+- D3–D6 真实数据对账全部待完成；尚无用户真实档案/运行库可读取。本批自动化检查不能替代 M01/M02 的真实专项和长时稳定性验收。
+- 下一集中批次：根据实际字段/差异统计校核旧榜单 publication 与历史资格证据、完整修订选择/冲突和稳定ID口径；验证订单数量/币种/期初后再串联可证明的连续仓位、独立资金及盈亏对账；落地增量水位/发布指针与恢复演练，在真实样本通过后协调 M00/M04 消费契约。禁止把缺失覆盖、未确认逐笔或独立资金能力伪装成已实现。
+
+开发环境已执行 Go 1.25.0 Linux 全仓 `go test ./... -count=1`，所有包通过；M03 固定样本专项通过。环境上层存在额外 Git 元数据，Go 默认 build VCS stamping 读到上级仓库并报 exit 128；采用 `go build -buildvcs=false`，脚本单独记录实际 commit，不改 Go 模块或公共配置。PowerShell 脚本尚未在用户 Windows 真机解释执行。
