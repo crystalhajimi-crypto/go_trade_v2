@@ -182,3 +182,14 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\m03-acce
 ```
 
 开发验证通过全仓 Go 测试、vet、构建、Windows amd64 CLI 交叉编译、中文单位与文件名往返、拒绝覆盖、拒绝缺库和输入变更。Linux PowerShell 7 用旧合成库恢复报告，前后两个库和 commit.txt 摘要相同。Windows 真机恢复待确认。退出 0 仍需复核数据与决策各自的限制。
+
+## 2026-12-23 UTC · Windows 真实双库复核结果
+
+66307bb 生成双库，74cb991 以 ExistingDirectory 复核。脚本退出 0，complete=true、rebuild_verified=true、data_eligible_for_review=true。发布 6fcbbc6d879b，摘要 99a753f02649。恢复后报告已成功读取。依据为用户提供的控制台摘要，未直接核查本地原始样本。
+
+- 478,621 条证据 = 432,086 条映射 + 46,535 条历史资格未核实。映射去重 6,602 条后得到 425,484 条标准记录。完整榜单 1 批、1,000 项，无法验证跨批进出。
+- 48,200 条订单的数量单位未知，658 条事件的基线未证实。48,858 条 movement 中 position_lifecycle_candidate 为 0。194,033 条 position 不能直接视为连续仓位。当前标准订单加工传入未知期初，单补单位也无法证明开平。需核对来源单位、可靠期初及相邻变化证据。
+- 33,670 条 reported_closing_pnl、72,614 条 reported_pnl 的单位未知。跟单者盈亏有 USDT 样本，不能证明交易员盈亏币种；来源标记 U 未擅自换算。现行自动检查可由其他盈亏类别满足，不能单凭 blockers 为空签收。
+- 运行库首次观察版本包括 10 条订单、138 条事件、58 条仓位。未提供决策可用时间证明，no_verified_decision_time_sample，回放 0，prefix_checked=false，eligible_for_review=false。不得用于跟随回测。
+
+#4 保持开放。复用本次成果，先核对冻结输入的原始字段、仓位基线、交易员盈亏单位和实际可用时刻，再核验能否产生有证据的仓位变化。无需为报告编码问题再做全量重算。
