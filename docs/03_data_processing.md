@@ -214,3 +214,25 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\m03-acce
 - Windows 数组为各时间区间（非操作系统）。Orders 记录方向、数量变化、来源均价和时间。NetChange 仅表示所见订单净变化。首单时间范围覆盖 opened 时，才假设从零开始，逐笔计算开加减平；历史结束窗口需核对平仓时间和余额。在仓位更新时间涵盖末笔订单时检查已知累计平仓量及峰值。存在重叠时间、混合单位、负仓、数量冲突等情况时不输出绝对量。EstimatedAtLastOrder 仅为截至最后一条所见订单的条件估计。相同内容已去重，但不同内容仍可能为修订，遗漏和累计成交重复无法完全排除。无基线不默认空仓。未支持单向 BOTH、无锚点逆推或跨来源补仓。
 - Radar 独立输出来源动作及前后数量的算术分类，检测相同事件多版本及数量冲突。没有把来源缺失的完整性声明补成 true。全部结果 DecisionEligible=false，严禁用于历史决策。不改变既有发布、资格或验收结论。
 - 截图数值回归：ETH 四笔增多合计 4203.633。BTC 242.974 减四笔 60 仍余 2.974，同秒顺序不明或与平仓冲突时拒绝强制归零。真实全库估算覆盖待运行核查。
+
+## 2026-12-23 · 公开历史仓位与订单联合复核（#4，待真实库验收）
+
+已确认历史仓位可公开读取，部分交易员限制查看当前持仓。M03 只读既有发布库，按来源分别处理，既不请求受限持仓，也不把未披露、缺少 closed 或缺少订单解释为当前空仓或仍有仓。以下为回顾研究，沿用原发布格式，不改 M01、M02 或公共契约。
+
+- Windows 保留来源历史仓位，按可用开平时间算 DurationMS，缺少早期订单仍可统计来源时长。对照逐笔余额、时间范围、峰值及累计平仓量。911Quant 的 RadarHistory 与 Radar 事件独立保留，不给 Binance 填缺口。
+- OrderLedgers 按同一交易员、合约与方向累计带符号的已见成交量。若累计变化为 S，最低可行期初为 max(0, -min S)，最低期末为该值加最终 S。MinimumScenario 是在所见序列完整假设下的一种解，不能据其归零判定真实平仓。可匹配的历史开仓前、完全平仓后分别提供零仓约束。按边界反推期初并正推逐步余额，核对多个约束及残差。时间顺序不明、单位冲突、负余额或矛盾证据不得强行配平。仅明确 LONG/SHORT 可用，BOTH 等计入 unsupported_order。
+- 逐步区分开、加、减、平及多空，归零后重开另计。部分起点标 PartialStart。记录首开、首加、末加、首次减仓、首次达到峰值、全平及相邻操作和同类操作间隔。订单时长依据来源下单时间，区别于成交、首次观测和决策时间。UTC 计算，毫秒间隔，未知留空。交易员偏好、K 线周期选择及策略归 M04 等下游。
+- 加仓按量加权，减仓保留成本，平仓清空。LinearGross 仅为线性价差乘数量的理论毛值，不含费用、资金费或合约乘数。原始单位未证实时不能当作 USDT 盈亏。历史来源盈亏独立保留。
+- LastOrders 与 AfterClose 区分整段推算和末次已平仓后子段。早期有缺口可单查后段。结论仅截至末笔所见订单，依赖后续数据连续且无漏单或重复修订。所有结果 DecisionEligible=false。禁止把后见的平仓、反推数量或最终时长回填为当时已知特征。
+
+在 M03 工作树运行一次，保留两个同目录文件 research.db 和 research.db.recheck.db。明细文件包含账户标识，仅本机保存。
+
+```powershell
+$dir = ".\audit-output\m03-v33-EF7DB70C6CE06926A986"
+$db = Join-Path $dir "research.db"
+$report = Join-Path $dir ("positions-" + [DateTime]::UtcNow.ToString("yyyyMMddTHHmmssfffZ") + ".json")
+go run ./cmd/m03audit position-review -out $db -report $report
+$LASTEXITCODE
+```
+
+命令检查两库已有发布标识和摘要一致性，并核对订单及事件总量。校验失败或报告路径已存在时返回非零。退出 0 仅表示复核执行完成。INSUFFICIENT_SAMPLE 需按 Blockers 补查覆盖，DATA_REVIEW_REQUIRED 需核查匹配周期、推算末仓、未知及冲突分布。两库核对不等于对新算法独立复算。禁止据此自动签收 M03 或上游模块。

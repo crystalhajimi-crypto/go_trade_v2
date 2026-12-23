@@ -15,7 +15,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: m03audit estimate|position-fields|preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
+		return fmt.Errorf("usage: m03audit position-review|estimate|position-fields|preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	reportPath := fs.String("report", "", "new UTF-8 acceptance JSON file, without shell transcoding")
@@ -34,10 +34,11 @@ func run(args []string) error {
 	if (*out == "" && args[0] != "rollback" && args[0] != "preflight" && args[0] != "position-fields") || fs.NArg() != 0 {
 		return fmt.Errorf("explicit output path required")
 	}
-	if args[0] == "estimate" && (*reportPath == "" || *asOf != "" || *archive != "" || *runtime != "" || *receipts != "") {
-		return fmt.Errorf("estimate requires -out existing-research.db -report new-private.json only")
+	studyMode := args[0] == "estimate" || args[0] == "position-review"
+	if studyMode && (*reportPath == "" || *asOf != "" || *archive != "" || *runtime != "" || *receipts != "") {
+		return fmt.Errorf("position review requires -out existing-research.db -report new-private.json only")
 	}
-	if (*reportPath != "" && args[0] != "estimate" || *existing) && args[0] != "accept" {
+	if (*reportPath != "" && !studyMode || *existing) && args[0] != "accept" {
 		return fmt.Errorf("report and existing-only require accept")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -59,6 +60,17 @@ func run(args []string) error {
 	var report any
 	var err error
 	switch args[0] {
+	case "position-review":
+		fmt.Fprintln(os.Stderr, "Verifying existing research and independent result. No rebuild.")
+		study, summary, e := pipeline.ReviewPositionStudy(ctx, *out)
+		if e != nil {
+			return e
+		}
+		if e = writeReport(*reportPath, study); e != nil {
+			return e
+		}
+		fmt.Fprintln(os.Stderr, "Private report:", *reportPath)
+		report = summary
 	case "estimate":
 		study, e := pipeline.EstimatePositions(ctx, *out)
 		if e != nil {
@@ -102,7 +114,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	if *reportPath != "" {
+	if *reportPath != "" && !studyMode {
 		return writeReport(*reportPath, report)
 	}
 	enc := json.NewEncoder(os.Stdout)

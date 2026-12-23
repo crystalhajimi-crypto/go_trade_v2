@@ -13,6 +13,13 @@ import (
 
 // Estimates never enter the research publication or the replay API.
 type PositionStudy struct {
+	Digest           string
+	LastOrders       []LastOrderEstimate
+	RadarHistory     []RadarHistoryRow
+	StudyVersion     string
+	Coverage         map[string]int64
+	AfterClose       []OrderLedger
+	OrderLedgers     []OrderLedger
 	Publication      string
 	DecisionEligible bool
 	Scope            string
@@ -21,6 +28,9 @@ type PositionStudy struct {
 	Radar            []RadarChange
 }
 type OrderWindow struct {
+	History                                                *HistoryFacts
+	Timing                                                 *CycleTiming
+	LinearGross                                            domain.Decimal
 	Market, Contract, ReportedStatus                       string
 	PositionUpdated                                        domain.Timestamp
 	Trader, Symbol, Direction, BaseAsset, QuoteAsset, Unit string
@@ -38,7 +48,14 @@ type OrderChange struct {
 	Delta              domain.Decimal
 	Candidate          *Behavior `json:",omitempty"`
 }
+type RadarHistoryRow struct {
+	Record, Trader, Symbol, Side     string
+	Opened, Closed, FirstObservedUTC domain.Timestamp
+	Complete                         *bool
+	Facts                            *HistoryFacts
+}
 type RadarChange struct {
+	FirstObservedUTC                                              domain.Timestamp
 	Record, Trader, Symbol, Side, Unit, ReportedAction, Candidate string
 	SourceTime                                                    domain.Timestamp
 	Before, After                                                 domain.Decimal
@@ -55,7 +72,7 @@ func instant(t domain.Timestamp) time.Time     { x, _ := t.Time(); return x }
 func (s *PositionStudy) radarChange(r Record, revised bool) {
 	b, a := qty(r, "before_qty"), qty(r, "after_qty")
 	u := r.Amounts["before_qty"].Unit
-	x := RadarChange{r.ID, r.Trader.ExternalID, r.Symbol, string(r.PositionSide), u, r.Action, "unknown", r.EventTime, b, a}
+	x := RadarChange{domain.Timestamp{}, r.ID, r.Trader.ExternalID, r.Symbol, string(r.PositionSide), u, r.Action, "unknown", r.EventTime, b, a}
 	if revised || r.EventKey == "" {
 		x.Candidate = "ambiguous_version"
 	} else if b.Known() && a.Known() && u != "" && r.Amounts["after_qty"].Unit == u && (r.PositionSide == domain.Long || r.PositionSide == domain.Short) {
@@ -93,14 +110,21 @@ func (s *PositionStudy) radarChange(r Record, revised bool) {
 func estimateWindow(k positionKey, orders []Record, pos *Record, ambiguous bool) OrderWindow {
 	w := OrderWindow{Market: k.market, Contract: k.contract, Trader: k.trader, Symbol: k.symbol, Direction: k.side, Status: "relative_only"}
 	if pos != nil {
+		w.History = historyFacts(*pos)
 		w.ReportedStatus = pos.SourceStatus
 		w.PositionUpdated = pos.SourceTime
 		w.Opened = pos.OpenTime
 		w.Closed = pos.CloseTime
 		w.PositionRecord = pos.ID
 	}
+	if pos != nil && !instant(pos.CloseTime).IsZero() && (instant(pos.CloseTime).Before(instant(pos.OpenTime)) || strings.EqualFold(pos.SourceStatus, "OPEN") || strings.EqualFold(pos.SourceStatus, "OPENING")) {
+		ambiguous = true
+	}
 	if len(orders) == 0 {
 		w.Status = "missing_orders"
+		if ambiguous {
+			w.Status = "ambiguous_history"
+		}
 		return w
 	}
 	first := orders[0]
@@ -194,6 +218,10 @@ func estimateWindow(k positionKey, orders []Record, pos *Record, ambiguous bool)
 	if !closed.IsZero() {
 		w.Status = "historical_flat_candidate"
 	}
+	if _, cs, ok := walkOrders(orders, zero()); ok && len(cs) == 1 {
+		w.Timing = &cs[0].CycleTiming
+		w.LinearGross = cs[0].LinearGross
+	}
 	w.EstimatedAtLastOrder = cur
 	for i := range steps {
 		w.Orders[i].Candidate = &steps[i]
@@ -206,12 +234,19 @@ func (s *PositionStudy) appendSeries(k positionKey, g *positionSeries) {
 	sort.SliceStable(g.positions, func(i, j int) bool { return instant(g.positions[i].OpenTime).Before(instant(g.positions[j].OpenTime)) })
 	add := func(w OrderWindow) {
 		s.Counts[w.Status]++
+		if w.History != nil && w.History.DurationMS != nil {
+			s.Counts["binance_reported_duration"]++
+		}
+		if w.Timing != nil && w.Timing.HoldingMS != nil {
+			s.Counts["binance_matched_duration"]++
+		}
 		for _, r := range w.Orders {
 			if r.Direction != "" {
 				s.Counts["orders_"+r.Direction+"_"+w.Direction]++
 			}
 			if r.Candidate != nil {
 				s.Counts["binance_candidate_"+r.Candidate.Action]++
+				s.Counts["action_"+r.Candidate.Action+"_"+w.Direction]++
 			}
 		}
 		s.Windows = append(s.Windows, w)
@@ -280,29 +315,46 @@ func EstimatePositions(ctx context.Context, path string) (PositionStudy, error) 
 	if e != nil {
 		return s, e
 	}
+	s.StudyVersion = "m03-position-2"
+	s.Coverage = report.Coverage
 	s.Publication = report.Publication
+	s.Digest = report.Digest
 	db, e := openResearch(ctx, path)
 	if e != nil {
 		return s, e
 	}
 	defer db.Close()
-	rows, e := db.QueryContext(ctx, `SELECT normalized FROM record WHERE (source='binance_copy' AND kind IN ('order','position')) OR (source='911quant' AND kind='event') ORDER BY id`)
+	rows, e := db.QueryContext(ctx, `SELECT normalized,(SELECT min(rtrim(e.observed,'Z'))||'Z' FROM evidence e WHERE e.record_id=record.id) FROM record WHERE (source='binance_copy' AND kind IN ('order','position')) OR (source='911quant' AND kind IN ('event','history')) ORDER BY id`)
 	if e != nil {
 		return s, e
 	}
 	defer rows.Close()
 	groups := map[positionKey]*positionSeries{}
 	var keys []positionKey
+	observed := map[string]domain.Timestamp{}
 	var radar []Record
 	versions := map[string]int{}
 	for rows.Next() {
 		var raw []byte
 		var r Record
-		if e = rows.Scan(&raw); e != nil {
+		var obs *string
+		if e = rows.Scan(&raw, &obs); e != nil {
 			return s, e
 		}
 		if e = json.Unmarshal(raw, &r); e != nil {
 			return s, e
+		}
+		if obs != nil {
+			observed[r.ID] = timestamp(*obs)
+		}
+		if r.Kind == "history" {
+			h := RadarHistoryRow{Record: r.ID, Trader: r.Trader.ExternalID, Symbol: r.Symbol, Side: r.ReportedSide, Opened: r.OpenTime, Closed: r.CloseTime, FirstObservedUTC: observed[r.ID], Facts: historyFacts(r)}
+			if b, ok := r.Flags["complete"]; ok {
+				h.Complete = &b
+			}
+			s.RadarHistory = append(s.RadarHistory, h)
+			s.Counts["radar_history_versions"]++
+			continue
 		}
 		if r.Kind == "event" {
 			radar = append(radar, r)
@@ -341,14 +393,51 @@ func EstimatePositions(ctx context.Context, path string) (PositionStudy, error) 
 	}
 	for _, r := range radar {
 		s.radarChange(r, versions[r.EventKey] > 1)
+		s.Radar[len(s.Radar)-1].FirstObservedUTC = observed[r.ID]
 	}
 	for _, k := range keys {
 		if e = ctx.Err(); e != nil {
 			return s, e
 		}
+		first := len(s.Windows)
 		s.appendSeries(k, groups[k])
+		if len(groups[k].orders) > 0 {
+			l := orderLedger(k, groups[k], s.Windows[first:])
+			for i := range l.Steps {
+				l.Steps[i].FirstObservedUTC = observed[l.Steps[i].Record]
+			}
+			tail := tailAfterClose(k, groups[k], s.Windows[first:])
+			if tail != nil {
+				for i := range tail.Steps {
+					tail.Steps[i].FirstObservedUTC = observed[tail.Steps[i].Record]
+				}
+				s.Counts[tail.Status]++
+				s.AfterClose = append(s.AfterClose, *tail)
+			}
+			x := lastOrder(l, tail, s.Windows[first:], groups[k].orders, observed)
+			s.LastOrders = append(s.LastOrders, x)
+			if !x.Quantity.Known() {
+				s.Counts["last_unknown"]++
+			} else if x.Quantity == zero() {
+				s.Counts["last_flat_estimate"]++
+			} else {
+				s.Counts["last_nonzero_estimate"]++
+			}
+			s.Counts["ledger_"+l.Status]++
+			for _, c := range l.MinimumScenarioCycles {
+				if c.Ended && !c.PartialStart {
+					s.Counts["minimum_scenario_closed_cycles"]++
+				}
+			}
+			for _, c := range l.AnchoredCycles {
+				if c.Ended && !c.PartialStart {
+					s.Counts["anchored_closed_candidates"]++
+				}
+			}
+			s.OrderLedgers = append(s.OrderLedgers, l)
+		}
 	}
-	if len(s.Windows)+len(s.Radar) == 0 {
+	if len(s.Windows)+len(s.Radar)+len(s.RadarHistory) == 0 {
 		return s, fmt.Errorf("no supported position evidence")
 	}
 	return s, nil
