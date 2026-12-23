@@ -73,48 +73,64 @@ func (w *writer) runtimeIdentities(s *snapshot) error {
 	return rows.Err()
 }
 
+// Drive each correlated lookup from the evidence index. With a single
+// import, searching by import_id first replays the entire import per row.
+// Physical scan order is irrelevant: resultDigest sorts by stable keys.
+const archiveEvidenceSQL = `SELECT e.id,e.source,e.source_id,e.dataset,e.record_key,e.raw_hash,e.payload,
+ EXISTS(SELECT 1 FROM m01_legacy_revision v INDEXED BY m01_revision_evidence CROSS JOIN m01_import_row i INDEXED BY m01_import_revision USING(row_key,revision) WHERE v.evidence_id=e.id AND i.import_id=?),
+ (SELECT min(rtrim(v.observed_at,'Z')) || 'Z' FROM m01_legacy_revision v INDEXED BY m01_revision_evidence CROSS JOIN m01_import_row i INDEXED BY m01_import_revision USING(row_key,revision) WHERE v.evidence_id=e.id AND i.import_id=?)
+FROM m01_raw_evidence e`
+
 func (w *writer) archiveEvidence(s *snapshot) error {
 	stageLog(w.progress, "archive revision counts")
 	// Count all imported revisions, including relation-only radar observations.
 	// These are NOT zero-valued standard trades; raw-only links preserve provenance.
-	rows, err := s.db.QueryContext(w.ctx, `SELECT v.dataset,v.raw_kind,v.issue,count(*)
-FROM m01_import_row i JOIN m01_legacy_revision v USING(row_key,revision)
-WHERE import_id=? GROUP BY v.dataset,v.raw_kind,v.issue ORDER BY 1,2,3`, s.ImportID)
+	var total, evidenceTotal int64
+	if err := s.db.QueryRowContext(w.ctx, `SELECT (SELECT count(*) FROM m01_import_row WHERE import_id=?),(SELECT count(*) FROM m01_raw_evidence)`, s.ImportID).Scan(&total, &evidenceTotal); err != nil {
+		return err
+	}
+	rows, err := s.db.QueryContext(w.ctx, `SELECT v.dataset,v.raw_kind,v.issue FROM m01_legacy_revision v NOT INDEXED CROSS JOIN m01_import_row i INDEXED BY m01_import_revision USING(row_key,revision) WHERE i.import_id=?`, s.ImportID)
 	if err != nil {
 		return err
 	}
+	counts := make(map[string]int64)
+	var n int64
 	for rows.Next() {
 		var dataset, kind, issue string
-		var n int64
-		if err = rows.Scan(&dataset, &kind, &issue, &n); err != nil {
+		if err = rows.Scan(&dataset, &kind, &issue); err != nil {
 			rows.Close()
 			return err
 		}
 		if issue == "" {
 			issue = "none"
 		}
-		if err = w.tally("archive", "legacy_revision", dataset+"/"+kind+"/"+issue, n); err != nil {
-			rows.Close()
-			return err
-		}
+		counts[dataset+"/"+kind+"/"+issue]++
+		n++
+		w.archiveProgress("revisions", n, total)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return err
 	}
+	if n != total {
+		return fmt.Errorf("archive revision count mismatch: %d/%d", n, total)
+	}
+	for k, count := range counts {
+		if err = w.tally("archive", "legacy_revision", k, count); err != nil {
+			return err
+		}
+	}
 	stageLog(w.progress, "archive evidence mapping")
 	// M01 writes canonical UTC RFC3339Nano. Strip Z before lexical MIN:
 	// a whole second must sort before every fractional part of that second.
 	// Concatenation preserves NULL when there are no known observations.
-	rows, err = s.db.QueryContext(w.ctx, `SELECT e.id,e.source,e.source_id,e.dataset,e.record_key,e.raw_hash,e.payload,
- EXISTS(SELECT 1 FROM m01_legacy_revision v JOIN m01_import_row i USING(row_key,revision) WHERE v.evidence_id=e.id AND i.import_id=?),
- (SELECT min(rtrim(v.observed_at,'Z')) || 'Z' FROM m01_legacy_revision v JOIN m01_import_row i USING(row_key,revision) WHERE v.evidence_id=e.id AND i.import_id=?)
-FROM m01_raw_evidence e ORDER BY e.id`, s.ImportID, s.ImportID)
+	rows, err = s.db.QueryContext(w.ctx, archiveEvidenceSQL, s.ImportID, s.ImportID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	var seen int64
 	for rows.Next() {
 		var pointer, source, id, kind, logical, h string
 		var payload []byte
@@ -122,6 +138,10 @@ FROM m01_raw_evidence e ORDER BY e.id`, s.ImportID, s.ImportID)
 		var observed *string
 		if err = rows.Scan(&pointer, &source, &id, &kind, &logical, &h, &payload, &linked, &observed); err != nil {
 			return err
+		}
+		seen++
+		if seen == 1 {
+			stageLog(w.progress, "first archive evidence fetched")
 		}
 		raw, e := unpack(payload)
 		if e != nil {
@@ -139,6 +159,7 @@ FROM m01_raw_evidence e ORDER BY e.id`, s.ImportID, s.ImportID)
 			if err = w.exec("INSERT INTO evidence VALUES(?,?,?,?,?,?,?,?,NULL,?,NULL)", "archive", pointer, "", source, id, kind, logical, h, "nonobject_archive_evidence"); err != nil {
 				return err
 			}
+			w.archiveProgress("evidence", seen, evidenceTotal)
 			continue
 		}
 		approved, e := w.qualified(source, id)
@@ -148,8 +169,21 @@ FROM m01_raw_evidence e ORDER BY e.id`, s.ImportID, s.ImportID)
 		if _, e = w.put("archive", pointer, "", source, id, kind, logical, h, observed, m, approved); e != nil {
 			return e
 		}
+		w.archiveProgress("evidence", seen, evidenceTotal)
 	}
-	return rows.Err()
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if seen != evidenceTotal {
+		return fmt.Errorf("archive evidence count mismatch: %d/%d", seen, evidenceTotal)
+	}
+	return nil
+}
+
+func (w *writer) archiveProgress(label string, n, total int64) {
+	if w.progress != nil && total > 0 && (n == 1 || n%10000 == 0 || n == total) {
+		stageLog(w.progress, fmt.Sprintf("archive %s %d/%d (%.2f%%)", label, n, total, 100*float64(n)/float64(total)))
+	}
 }
 
 // Collector paths are simple slash-delimited keys/array indices, not arbitrary

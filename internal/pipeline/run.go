@@ -123,7 +123,7 @@ func (w *writer) put(origin, pointer, path, source, id, kind, logical, rawHash s
 
 func (w *writer) qualified(source, id string) (bool, error) {
 	var yes bool
-	err := w.tx.QueryRowContext(w.ctx, "SELECT EXISTS(SELECT 1 FROM identity WHERE source=? AND source_id=? AND qualification='historical_verified')", source, id).Scan(&yes)
+	err := w.tx.QueryRowContext(w.ctx, "SELECT EXISTS(SELECT 1 FROM identity WHERE origin IN ('archive','runtime') AND source=? AND source_id=? AND qualification='historical_verified')", source, id).Scan(&yes)
 	return yes, err
 }
 

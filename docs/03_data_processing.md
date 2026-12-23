@@ -126,3 +126,10 @@ $archive = "D:\Projects\go_trade_v2\data\m01-business-compact-20261215.db"
 - 用户旧版 ffdad1f 采样 01:36:07–01:46:37（Windows 本机显示），进程累计增加 361.625 CPU 秒，暂存库仍 0 字节。旧版在修订统计期间无进度日志，尚不能判定具体阶段、吞吐或完成时间。此项未验收。
 - 内部使用 UTC 或 Unix 毫秒。M01 档案 observed_at 为 UTC RFC3339Nano，原文本 MIN 在同秒整秒与小数秒混合时可能错误选中更晚记录。修正为移除末尾 Z 后比较再恢复，保留 NULL 与纳秒精度。未确认真实库命中。发布算法升级到 m03-v3.1-retrospective-2，旧结果留存，新版需新输出重算，旧版程序可继续检查旧输出。观察时间不替代决策可用时间。
 - 新版阶段日志及每分钟进程心跳在 stderr 同列 UTC 与北京时间（UTC+08:00），不依赖系统显示时区。心跳仅表明进程存活。Linux 下 UTC 和 Asia/Shanghai 两套环境 pipeline 测试通过（含同秒相差 1ns），M03 vet、CLI 编译通过，Windows 真机待验。
+
+## 2026-12-23 · 真实档案首次加工性能故障与修复
+
+- Windows ffdad1f 01:04:41 至 17:03:02（原始本机时间）运行 15:58:21，CPU 累计 32556.33 秒。临时库 0 字节、journal 512 字节，无首个万条进度。该次真实验收未通过，未拿到用户机器实时 SQL 栈。
+- 相同 SQLite 依赖与 M01 DDL 上复现旧查询按 import_id 遍历整批导入，再按主键查修订，两个关联子查询均有此风险。改为先用 m01_revision_evidence 查 evidence_id，再以 m01_import_revision 覆盖索引查 row_key、revision、import_id。原始证据按物理顺序扫描，摘要仍按稳定键排序。修订分类单次流式统计，核对两阶段总数，来源资格按 origin 和来源身份查主键，不改 M01 或公共 schema。
+- 开发机合成 10000 条一对一关联，查询 LIMIT 100，修复前 123219c 约 2.015 秒，修复后约 1.921 毫秒。仅一次局部查询对比，非全库速度。新增执行计划及断链拒绝测试。全仓 Go 测试通过，真实库耗时、覆盖、重算仍待 Windows 复验。
+- 中止旧验收后确认 m03audit 已退出，保留旧目录。独立 M03 工作区更新后按上文使用冻结 compact，新窗口可用 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\m03-acceptance.ps1 -Archive $archive -FrozenInputsConfirmed。无断点续跑。revisions、evidence 在首条、每万条及结束输出阶段计数和百分比，audit 独立重算会再次从头计数。心跳与阶段百分比分开，不能把单阶段 100% 当成验收通过。
