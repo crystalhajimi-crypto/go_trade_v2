@@ -17,18 +17,22 @@ import (
 // review. No command closes issues or grants M01 acquisition permission.
 type Acceptance struct {
 	Report
-	Blockers          []string       `json:"blockers"`
-	ReceiptDigest     string         `json:"receipt_digest,omitempty"`
-	ReplayEvents      int            `json:"replay_events"`
-	ReplayExcluded    map[string]int `json:"replay_excluded,omitempty"`
-	PrefixChecked     bool           `json:"prefix_checked"`
-	EligibleForReview bool           `json:"eligible_for_review"`
-	Samples           []Sample       `json:"samples"`
+	Blockers              []string         `json:"blockers"`
+	ReceiptDigest         string           `json:"receipt_digest,omitempty"`
+	FirstObserved         map[string]int64 `json:"runtime_first_observed_versions"`
+	DecisionBlockers      []string         `json:"decision_blockers"`
+	ReplayEvents          int              `json:"replay_events"`
+	ReplayExcluded        map[string]int   `json:"replay_excluded,omitempty"`
+	PrefixChecked         bool             `json:"prefix_checked"`
+	DataEligibleForReview bool             `json:"data_eligible_for_review"`
+	EligibleForReview     bool             `json:"eligible_for_review"`
+	Samples               []Sample         `json:"samples"`
 }
 type Sample struct {
 	Source, Kind, Origin, Pointer, Path, RecordID string
 	Symbol, Side, PositionSide                    string
 	Event, SourceTime, Open, Close                any
+	FirstObservedUTC                              string
 	Amounts                                       map[string]Value
 }
 
@@ -41,8 +45,8 @@ func collect(ctx context.Context, path string, a *Acceptance) error {
 	// One deterministic sample per source/kind/origin, with exact evidence
 	// pointer for manual comparisons. No raw payloads are written to stdout.
 	rows, err := db.QueryContext(ctx, `WITH samples AS (SELECT e.origin,r.source,r.kind,min(r.id) rid FROM evidence e JOIN record r ON r.id=e.record_id GROUP BY e.origin,r.source,r.kind)
- SELECT s.source,s.kind,s.origin,e.pointer,e.path,r.id,r.normalized FROM samples s JOIN record r ON r.id=s.rid
- JOIN evidence e ON e.rowid=(SELECT min(x.rowid) FROM evidence x WHERE x.record_id=s.rid AND x.origin=s.origin)
+ SELECT s.source,s.kind,s.origin,e.pointer,e.path,r.id,r.normalized,coalesce(e.observed,'') FROM samples s JOIN record r ON r.id=s.rid
+ JOIN evidence e ON e.rowid=(SELECT x.rowid FROM evidence x WHERE x.record_id=s.rid AND x.origin=s.origin ORDER BY x.observed IS NULL,rtrim(x.observed,'Z'),x.rowid LIMIT 1)
  ORDER BY s.source,s.kind,s.origin`)
 	if err != nil {
 		return err
@@ -51,7 +55,7 @@ func collect(ctx context.Context, path string, a *Acceptance) error {
 	for rows.Next() {
 		var s Sample
 		var raw []byte
-		if err = rows.Scan(&s.Source, &s.Kind, &s.Origin, &s.Pointer, &s.Path, &s.RecordID, &raw); err != nil {
+		if err = rows.Scan(&s.Source, &s.Kind, &s.Origin, &s.Pointer, &s.Path, &s.RecordID, &raw, &s.FirstObservedUTC); err != nil {
 			return err
 		}
 		var r Record
@@ -65,6 +69,19 @@ func collect(ctx context.Context, path string, a *Acceptance) error {
 	}
 	if err = rows.Err(); err != nil {
 		return err
+	}
+	// Count distinct mapped runtime versions. The adapter verifies first_request,
+	// first_path and first_observed_ms against every revision and page.
+	a.FirstObserved = map[string]int64{}
+	for _, kind := range []string{"order", "event", "position"} {
+		var count int64
+		if err = db.QueryRowContext(ctx, `SELECT count(DISTINCT record_id) FROM evidence WHERE origin='runtime' AND kind=? AND status='mapped' AND observed IS NOT NULL AND observed> '1970-01-01T00:00:00Z'`, kind).Scan(&count); err != nil {
+			return err
+		}
+		a.FirstObserved[kind] = count
+		if count == 0 {
+			a.Blockers = append(a.Blockers, "missing_mapped_runtime_"+kind)
+		}
 	}
 	var inconsistent int
 	err = db.QueryRowContext(ctx, `SELECT count(*) FROM evidence e LEFT JOIN record r ON r.id=e.record_id WHERE (e.status='mapped')<>(e.record_id IS NOT NULL) OR e.source<>r.source OR e.source_id<>r.source_id`).Scan(&inconsistent)
@@ -86,7 +103,7 @@ func collect(ctx context.Context, path string, a *Acceptance) error {
 }
 
 func Accept(ctx context.Context, opt Options, receiptPath string) (Acceptance, error) {
-	a := Acceptance{Blockers: []string{}}
+	a := Acceptance{Blockers: []string{}, DecisionBlockers: []string{}}
 	var receipts []Receipt
 	if receiptPath != "" {
 		var err error
@@ -172,17 +189,22 @@ func Accept(ctx context.Context, opt Options, receiptPath string) (Acceptance, e
 		}
 		for k, n := range full.Excluded {
 			if n > 0 && k != "duplicate" {
-				a.Blockers = append(a.Blockers, "receipt:"+k)
+				a.DecisionBlockers = append(a.DecisionBlockers, "receipt:"+k)
 			}
 		}
 	}
 	if a.ReplayEvents > 0 && !a.PrefixChecked {
-		a.Blockers = append(a.Blockers, "need_two_distinct_decision_times")
+		a.DecisionBlockers = append(a.DecisionBlockers, "need_two_distinct_decision_times")
 	} else if !a.PrefixChecked {
-		a.Blockers = append(a.Blockers, "no_verified_decision_time_sample")
+		a.DecisionBlockers = append(a.DecisionBlockers, "no_verified_decision_time_sample")
+	}
+	sort.Strings(a.DecisionBlockers)
+	if receiptPath != "" {
+		a.Blockers = append(a.Blockers, a.DecisionBlockers...)
 	}
 	sort.Strings(a.Blockers)
-	a.EligibleForReview = len(a.Blockers) == 0
+	a.DataEligibleForReview = len(a.Blockers) == 0
+	a.EligibleForReview = a.DataEligibleForReview && a.PrefixChecked && len(a.DecisionBlockers) == 0
 	return a, nil
 }
 

@@ -6,6 +6,7 @@ param(
     [string]$Receipts,
     [string]$Base,
     [string]$OutputRoot = "audit-output",
+    [switch]$PreflightOnly,
     [switch]$DiagnosticsOnly,
     [switch]$FrozenInputsConfirmed
 )
@@ -14,10 +15,6 @@ if (-not $FrozenInputsConfirmed) { throw "Confirm frozen snapshots. Never pass a
 $Archive = (Resolve-Path -LiteralPath $Archive).Path
 $Runtime = (Resolve-Path -LiteralPath $Runtime).Path
 if ($Archive -eq $Runtime) { throw "Archive and runtime must differ" }
-if (-not $Receipts -and -not $DiagnosticsOnly) {
-    Write-Warning "M03_BLOCKED: no verified decision-time receipts. No build started. Use -DiagnosticsOnly for retrospective checks only."
-    exit 2
-}
 if ($Receipts) { $Receipts = (Resolve-Path -LiteralPath $Receipts).Path }
 if ($Base) { $Base = (Resolve-Path -LiteralPath $Base).Path }
 foreach ($path in @($Archive,$Runtime)) {
@@ -50,14 +47,24 @@ try {
     $exe = Join-Path $dir "m03audit.exe"
     $out = Join-Path $dir "research.db"
     $commit | Set-Content -LiteralPath (Join-Path $dir "commit.txt")
+    go build -buildvcs=false -o $exe ./cmd/m03audit
+    if ($LASTEXITCODE -ne 0) { throw "CLI build failed" }
+    $check = Join-Path $dir "preflight.json"
+    & $exe preflight -archive $Archive -runtime $Runtime | Set-Content -LiteralPath $check -Encoding UTF8
+    if ($LASTEXITCODE -ne 0) { throw "M03 snapshot check failed" }
+    $pre = Get-Content -LiteralPath $check -Raw -Encoding UTF8 | ConvertFrom-Json
+    Get-Content -LiteralPath $check -Raw -Encoding UTF8
+    if (-not $pre.seed_matched -or ($pre.blockers.Count -gt 0 -and -not $DiagnosticsOnly)) {
+        Write-Warning "M03_BLOCKED: input coverage or seed mismatch. No full build started."
+        exit 2
+    }
+    if ($PreflightOnly) { Write-Host "Preflight only. No acceptance performed."; exit 0 }
     go test -count=1 ./... | Tee-Object -FilePath (Join-Path $dir "test.txt")
     if ($LASTEXITCODE -ne 0) { throw "go test failed" }
     go vet ./...
     if ($LASTEXITCODE -ne 0) { throw "go vet failed" }
     go build -buildvcs=false ./...
     if ($LASTEXITCODE -ne 0) { throw "go build failed" }
-    go build -buildvcs=false -o $exe ./cmd/m03audit
-    if ($LASTEXITCODE -ne 0) { throw "CLI build failed" }
     $params = @("accept","-archive",$Archive,"-runtime",$Runtime,"-out",$out)
     if ($Base) { $params += @("-base",$Base) }
     if ($Receipts) { $params += @("-receipts",$Receipts) }
@@ -68,11 +75,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "M03 processing failed; keep this directory for diagnosis/resume." }
     $a = Get-Content -LiteralPath $json -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not ($a.complete -and $a.rebuild_verified -and $a.mode -eq "retrospective")) { throw "Rebuild verification failed" }
-    $a | Select-Object version,publication,digest,complete,rebuild_verified,counts,coverage,quality,replay_events,replay_excluded,prefix_checked,blockers,eligible_for_review | ConvertTo-Json -Depth 6
+    $a | Select-Object version,publication,digest,complete,rebuild_verified,counts,coverage,quality,runtime_first_observed_versions,decision_blockers,replay_events,replay_excluded,prefix_checked,blockers,data_eligible_for_review,eligible_for_review | ConvertTo-Json -Depth 6
     Write-Host "Local evidence report: $json"
-    if ($DiagnosticsOnly -or -not $a.eligible_for_review) {
+    if ($DiagnosticsOnly -or -not $a.data_eligible_for_review -or ($Receipts -and -not $a.eligible_for_review)) {
         Write-Warning "M03_BLOCKED. Review blockers. Do not close #4 or fabricate receipts."
         exit 2
     }
-    Write-Host "M03_READY_FOR_REVIEW. Verify source samples and receipt provenance before sign-off."
+    if ($a.decision_blockers.Count -gt 0) {
+        Write-Warning "FOLLOW_REPLAY_BLOCKED. Unknown availability cannot be used for trading or backtests."
+    }
+    Write-Host "M03_DATA_READY_FOR_REVIEW. Verify source samples, gaps and timestamps before sign-off."
 } finally { $lock.Dispose() }

@@ -147,23 +147,26 @@ $archive = "D:\Projects\go_trade_v2\data\m01-business-compact-20261215.db"
 
 ### 联合验收所需证据
 
-使用同源冻结 compact format-2 和 M01 独立 runtime-v2 备份，禁止直接读取活跃库或复制 WAL 主文件。还需独立可核验的历史可用时间证据。当前 M01 首次观察和档案时间不足以证明决策可用时间。尚未确认真实回执来源，需 M00 协调证据来源及资格时间语义。不得手工猜测或将成交、观察、回填时间冒充首次可用时间。
+使用同源冻结 compact format-2 和 M01 独立 runtime-v2 备份，禁止直接读取活跃库或复制 WAL 主文件。跟随回放另需独立可核验的历史可用时间证据。当前 M01 首次观察和档案时间不足以证明决策可用时间。尚未确认真实回执来源，需 M00 协调证据来源及资格时间语义。不得手工猜测或将成交、观察、回填时间冒充首次可用时间。
 
 M03 私有 -Receipts 为 UTF-8 JSONL，每行一个对象。record_id、request、path 绑定 M03 标准记录和 runtime 证据，event_id 为稳定事件标识，proof 指向可复核的原始证明。qualified_at、baseline_at、processed_at、available_at 使用带时区 RFC3339，分别是资格、基线、处理完成和首次可用时间。before 是精确十进制字符串，延续已知链可为 null 并提供 previous_record_id。新链必须有可靠期初。至少两个不同可用时点。外部证明真实性和样本完整性必须复核，程序只能核对引用和内部时序。未提供回执的记录只作回顾。禁止上传原始载荷、身份及本地报告到公开仓库。
 
 ### 一次执行与判定
 
-在干净 M03 worktree 中将 $archive、$backup、$receipts 指向上述真实冻结文件。缺回执时脚本提前退出 2，明确指定 -DiagnosticsOnly 可单独排查回顾数据，诊断不签收。
+在干净 M03 worktree 中将 $archive 和 $backup 指向冻结文件。2026-12-23 用户已更新至 24ac2d2，有 12 月 15 日 compact（2.781 GiB）、12 月 17 日 D 备份（约 0.010 GiB）及更晚的运行库（约 0.027 GiB）。文件大小和本机修改时间无法证明同源或覆盖。实际内容待预检。不得用运行库替代备份。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\m03-acceptance.ps1 -Archive $archive -Runtime $backup -Receipts $receipts -FrozenInputsConfirmed
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\m03-acceptance.ps1 -Archive $archive -Runtime $backup -FrozenInputsConfirmed
 $LASTEXITCODE
 ```
 
-1. 脚本执行全仓测试、vet、构建、加工、重算、取样、对账、回放和前缀检查。异常保留目录，修复原因后按相同输入恢复。退出 2 查看 blockers。独立 CLI accept 输出 JSON，调用者需检查 eligible_for_review。
-2. 脚本退出 0 且 M03_READY_FOR_REVIEW 表示可复核。同一轮核对本地 accept-*.json 中的来源样本、方向、数量、价格、时间、盈亏币种、榜单资格、去重、未知项与排除原因，核实决策证明、覆盖范围及上游依赖状态。不因 complete 或重算一致自动签收。
-3. 真实对账、时间证据及依赖全部通过后，在本节和 #4 记录提交、输入摘要、统计、异常处置及复核结论，完成 M03 产品 1.0。无需另跑 V3.1、V3.2 或 V3.3。当前未获得真实联合验收结果，不关闭 #4。
+1. 默认先只读核对运行备份结构、完整性、档案 SHA256 与 seed_hash，统计完成榜单任务、分来源版本数和订单/事件首次观察时间范围。预检不等于榜单完整性验证。缺榜单或订单、仓位、事件任一类版本，脚本退出 2，不开展长时加工。-PreflightOnly 可只查输入。-DiagnosticsOnly 可排查样本缺口，不能跳过摘要不匹配或签收。
+2. 正式流程执行测试、vet、构建、加工、重算、取样与对账。异常保留目录，修复后原输入原命令恢复。报告 runtime_first_observed_versions 统计已映射并有观察时间的 runtime 版本，样本 FirstObservedUTC 取该来源与版本的最早观察。均与正式决策时间隔离。
+3. 依据产品计划 8eb14a1 和 ADR-014，修正 24ac2d2 将外部回执作为 M03 加工先决条件的问题。无回执仍须核验两库、榜单、准入、交易行为、持仓、单位明确的盈亏和真实首次观察。退出 0 与 data_eligible_for_review 仅进入数据复核。无回执时 decision_blockers 明示缺口，eligible_for_review 和 prefix_checked 均为 false，跟随回放禁用。提供 -Receipts 时额外检查回放和前缀，失败阻止联合通过。不得以观察时间、预检成功或空回放代替回放验证。
+4. 同轮复核本地 accept-*.json 的来源样本、方向、数量、价格、时间、盈亏币种、榜单资格、去重、未知项与排除原因，核实覆盖和依赖状态。记录真实对账、时间证据及排除范围，更新本节和 #4 后再决定产品 1.0 签收。未经确认的回放证据不可开放给 M06/M07。无需逐版验收。当前 #4 保持开放。
 
 ### 开发验证
 
-Linux 全仓 go test -count=1 ./...、go vet ./...、go build -buildvcs=false ./... 及 Windows amd64 CLI 交叉编译通过。覆盖跨进程强制退出后恢复、变更输入拒绝、增量与重算、修订与冲突、回放前缀、研究库切换及回滚。Linux PowerShell 7 合成联合样本 3 个动作、前缀一致，退出 0。缺回执预检退出 2，缺榜单等样本无法通过。Windows 真机、真实全量库耗时和首次可用证明待验。
+Linux 全仓 go test -count=1 ./...、go vet ./...、go build -buildvcs=false ./... 及 Windows amd64 CLI 交叉编译通过。覆盖跨进程强制退出后恢复、变更输入拒绝、增量与重算、修订与冲突、回放前缀、研究库切换及回滚。Linux PowerShell 7 合成联合样本 3 个动作、前缀一致，退出 0。24ac2d2 曾在缺回执时提前退出 2，现已按上文分开报告。Windows 真机、真实全量库耗时和首次可用证明待验。
+
+预检修订验证（合成样本）：PowerShell 7 在 UTC 与 America/New_York 环境均保留原始 UTC 和 +08:00 时间字符串。错误摘要退出 2。匹配快照无回执时只进入数据复核，回放为零并明确阻塞。补充测试回执后复用同一发布，3 个动作通过前缀检查。全仓测试、vet、构建及 Windows amd64 交叉编译通过。

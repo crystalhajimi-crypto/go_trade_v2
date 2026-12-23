@@ -247,3 +247,32 @@ func TestReviewGate(t *testing.T) {
 		t.Fatal(a.Blockers, a.ReplayEvents, e)
 	}
 }
+
+func TestObservationReviewAndDecisionIsolation(t *testing.T) {
+	o := completeSample(t, t.TempDir())
+	p, err := Preflight(t.Context(), o)
+	if err != nil || !p.SeedMatched || len(p.Blockers) != 0 || p.CompleteRankings != 2 || p.Versions["binance_copy/order"] != 3 || p.LastBeijing != "2023-11-15T06:13:22.002+08:00" {
+		t.Fatal(p, err)
+	}
+	if _, err = os.Stat(o.Output); !os.IsNotExist(err) {
+		t.Fatal("preflight created output")
+	}
+	a, err := Accept(t.Context(), o, "")
+	if err != nil || !a.DataEligibleForReview || a.EligibleForReview || a.RealAcceptance || a.ReplayEvents != 0 || a.PrefixChecked || a.FirstObserved["order"] != 3 || !reflect.DeepEqual(a.DecisionBlockers, []string{"no_verified_decision_time_sample"}) {
+		t.Fatal(a.Blockers, a.DecisionBlockers, a.FirstObserved, err)
+	}
+	for _, s := range a.Samples {
+		if s.Origin == "runtime" && s.FirstObservedUTC == "" {
+			t.Fatal("missing observed sample")
+		}
+	}
+	o.Archive = o.Output
+	p, err = Preflight(t.Context(), o)
+	if err != nil || p.SeedMatched || !reflect.DeepEqual(p.Blockers, []string{"seed_sha_mismatch"}) {
+		t.Fatal(p, err)
+	}
+	p, err = Preflight(t.Context(), pair(t, t.TempDir()))
+	if err != nil || !p.SeedMatched || len(p.Blockers) != 3 {
+		t.Fatal(p, err)
+	}
+}
