@@ -9,10 +9,16 @@
 | 版本 | 已有证据 | 使用限制 |
 |---|---|---|
 | [ab236c7](https://github.com/crystalhajimi-crypto/go_trade_v2/commit/ab236c7) · m03-position-2 | 用户双库一致，48,200 条订单已计数，其中 24,818 条未分类。1,373 组末仓中 535 组估计为零、106 组估计非零、732 组未知 | DATA_REVIEW_REQUIRED。未分类原因、实际在仓和准确率仍待核实 |
-| [29bbf3b](https://github.com/crystalhajimi-crypto/go_trade_v2/commit/29bbf3b) · m03-position-3、copier-basic-1 | feature/m03-governance-v3.1 已提供 full-review。全仓测试、专项竞态检查、静态检查、Windows 编译及模拟库命令通过 | 用户正在进行真实库复核。新版本未签收，M01/M02 各自验收状态独立 |
+| [29bbf3b](https://github.com/crystalhajimi-crypto/go_trade_v2/commit/29bbf3b) · m03-position-3、copier-basic-1 | feature/m03-governance-v3.1 已提供 full-review。全仓测试、专项竞态检查、静态检查、Windows 编译及模拟库命令通过 | 2026-12-24 真实库运行退出 0，双库一致，两项均待业务复核。新版本未签收，M01/M02 各自验收状态独立 |
 | 产品 1.0 后续接入 | M04 正式发布、实时监控、API、网页与跟随回测待各模块实施及验收 | 当前脚本仅离线复核，未启动定时任务，未生成可执行信号 |
 
 读取分支时先核对提交和 Issue 最新验收记录。旧设计中的“未实现”按原日期理解。代码已推送、已合入主线、真实数据已验收分别记录。下游不得直接读取本机私有报告或把它当作稳定接口。
+
+### 2026-12-24 真实库交接更新
+
+用户运行 29bbf3b，48,200 条订单已计数，含 BOTH 24,818 条及其 533 个历史归零候选。双向末仓未知仍有 732 组。M03 需核对历史窗口关联及跨期开仓判定，未验证真实当前持仓。
+
+跟单者核验通过 2 批共 604 行，另排除 1 个部分批次。12 月 17 日 UTC 零点仅 1 人入选，另 99 人无批次。18 日零点无人入选，98 人无批次、1 人样本少、1 人过期。M01 需补同一时段多项目完整批次。M04 不得将无覆盖解释为表现差，不得将本批结果发布为实时推荐。详见 [Issue #4](https://github.com/crystalhajimi-crypto/go_trade_v2/issues/4)。
 
 ## 从榜单到每日名单
 
