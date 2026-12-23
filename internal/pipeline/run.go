@@ -38,6 +38,10 @@ type Options struct {
 	Runtime  string
 	Output   string
 	Progress io.Writer
+	Resume   bool
+	Base     string
+	hook     func(cursor) error
+	batch    int64
 }
 
 type Report struct {
@@ -58,10 +62,19 @@ type Report struct {
 }
 
 type writer struct {
-	ctx      context.Context
-	tx       *sql.Tx
-	progress io.Writer
-	count    int64
+	prior       bool
+	reused      int64
+	issueCounts map[[2]string]int64
+	ctx         context.Context
+	tx          *sql.Tx
+	progress    io.Writer
+	count       int64
+	cursor
+	db             *sql.DB
+	pub, label     string
+	started        time.Time
+	initial, batch int64
+	hook           func(cursor) error
 }
 
 func (w *writer) exec(q string, args ...any) error {
@@ -69,6 +82,13 @@ func (w *writer) exec(q string, args ...any) error {
 	return err
 }
 func (w *writer) tally(origin, category, k string, n int64) error {
+	if category == "field_issue_observation" {
+		if w.issueCounts == nil {
+			w.issueCounts = make(map[[2]string]int64)
+		}
+		w.issueCounts[[2]string{origin, k}] += n
+		return nil
+	}
 	return w.exec("INSERT INTO input_count VALUES(?,?,?,?) ON CONFLICT(origin,category,key) DO UPDATE SET n=n+excluded.n", origin, category, k, n)
 }
 func stageLog(out io.Writer, name string) {
@@ -96,6 +116,9 @@ func (w *writer) put(origin, pointer, path, source, id, kind, logical, rawHash s
 	case !approved && r.Kind != "ranking":
 		status = "unverified_historical_qualification"
 	default:
+		if e := checkSource(r, m); e != nil {
+			return "", e
+		}
 		b, e := json.Marshal(r)
 		if e != nil {
 			return "", e
@@ -121,13 +144,13 @@ func (w *writer) put(origin, pointer, path, source, id, kind, logical, rawHash s
 	return r.ID, nil
 }
 
-func (w *writer) qualified(source, id string) (bool, error) {
+func (w *writer) qualified(origin, source, id string) (bool, error) {
 	var yes bool
-	err := w.tx.QueryRowContext(w.ctx, "SELECT EXISTS(SELECT 1 FROM identity WHERE origin IN ('archive','runtime') AND source=? AND source_id=? AND qualification='historical_verified')", source, id).Scan(&yes)
+	err := w.tx.QueryRowContext(w.ctx, "SELECT EXISTS(SELECT 1 FROM identity WHERE origin=? AND source=? AND source_id=? AND qualification='historical_verified')", origin, source, id).Scan(&yes)
 	return yes, err
 }
 
-// Build uses a new DB file and one atomic transaction. A failed/interrupted
+// Build commits private batches before atomic publication. A failed/interrupted
 // build never changes an existing publication. Input snapshots are not opened
 // for writing, and no M01/M02 process or schema is touched.
 func Build(ctx context.Context, opt Options) (Report, error) {
@@ -173,22 +196,18 @@ func Build(ctx context.Context, opt Options) (Report, error) {
 	if err != nil {
 		return report, err
 	}
-	// Staging file on the same filesystem permits non-overwriting atomic link.
-	f, err := os.CreateTemp(filepath.Dir(dest), ".m03-stage-*.db")
+	stage, err := stageFile(dest, opt.Resume)
 	if err != nil {
 		return report, err
 	}
-	stage := f.Name()
-	if err = f.Close(); err != nil {
-		os.Remove(stage)
-		return report, err
-	}
 	defer func() {
-		for _, s := range []string{"", "-journal", "-wal", "-shm"} {
-			os.Remove(stage + s)
+		if !opt.Resume || report.Complete {
+			for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+				os.Remove(stage + suffix)
+			}
 		}
 	}()
-	db, err := sql.Open("sqlite", uri(stage, "mode=rw&_pragma=foreign_keys(1)&_pragma=journal_mode(DELETE)&_pragma=synchronous(FULL)&_pragma=temp_store(FILE)"))
+	db, err := sql.Open("sqlite", uri(stage, "mode=rw&_txlock=immediate&_pragma=foreign_keys(1)&_pragma=journal_mode(DELETE)&_pragma=synchronous(FULL)&_pragma=temp_store(FILE)"))
 	if err != nil {
 		return report, err
 	}
@@ -198,47 +217,36 @@ func Build(ctx context.Context, opt Options) (Report, error) {
 	if err != nil {
 		return report, err
 	}
-	defer tx.Rollback()
-	w := writer{ctx: ctx, tx: tx, progress: opt.Progress}
-	if err = w.exec(ddl); err != nil {
+	w := writer{ctx: ctx, db: db, tx: tx, pub: report.Publication, progress: opt.Progress, batch: opt.batch, hook: opt.hook}
+	if w.batch <= 0 {
+		w.batch = 5000
+	}
+	defer func() { w.tx.Rollback() }()
+	if err = w.initialize(archive, run, opt.Base); err != nil {
 		return report, err
 	}
-	// Admit identity evidence before mapping; archive proof and runtime
-	// qualification stay separately queryable, neither becomes acquisition authority.
-	if archive != nil {
-		stageLog(opt.Progress, "archive identities")
-		if err = w.archiveIdentities(archive); err != nil {
+	if w.phase == "sealed" {
+		w.tx.Rollback()
+		if err = db.Close(); err != nil {
 			return report, err
 		}
-	}
-	if run != nil {
-		if err = w.runtimeIdentities(run); err != nil {
-			return report, err
+		r, e := Inspect(ctx, stage)
+		if e != nil {
+			return report, e
 		}
+		if r.Publication != report.Publication {
+			return report, fmt.Errorf("sealed publication mismatch")
+		}
+		if e = os.Link(stage, dest); e != nil {
+			return report, e
+		}
+		report = r
+		return report, nil
 	}
-	var conflicts int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM identity a JOIN identity b USING(source,source_id) WHERE a.origin='archive' AND b.origin='runtime' AND (a.stable_id<>b.stable_id OR (a.qualification='historical_verified' AND b.qualification<>'historical_verified'))`).Scan(&conflicts); err != nil {
+	if err = w.process(archive, run); err != nil {
 		return report, err
 	}
-	if conflicts != 0 {
-		return report, fmt.Errorf("identity/qualification conflict between snapshots")
-	}
-	if archive != nil {
-		if err = w.archiveEvidence(archive); err != nil {
-			return report, err
-		}
-	}
-	if run != nil {
-		if err = w.runtimeEvidence(run); err != nil {
-			return report, err
-		}
-		if err = w.rankings(run); err != nil {
-			return report, err
-		}
-		if err = w.runtimeCoverage(run); err != nil {
-			return report, err
-		}
-	}
+	tx = w.tx
 	for _, s := range []*snapshot{archive, run} {
 		if s != nil {
 			stageLog(opt.Progress, "verify input unchanged")
@@ -254,6 +262,9 @@ func Build(ctx context.Context, opt Options) (Report, error) {
 	}
 	report.PublishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if err = w.exec("INSERT INTO manifest VALUES(1,?,?,?,?,?,?)", Version, report.Publication, in, report.Digest, report.PublishedAt, report.Mode); err != nil {
+		return report, err
+	}
+	if err = w.exec("UPDATE checkpoint SET phase='sealed' WHERE id=1"); err != nil {
 		return report, err
 	}
 	stageLog(opt.Progress, "commit staging")
@@ -301,6 +312,8 @@ func hashRow(h hash.Hash, row []any) error {
 func resultDigest(ctx context.Context, q queryer) (string, error) {
 	return digestQueries(ctx, q, []string{
 		"SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name",
+		"SELECT * FROM movement ORDER BY record_id",
+		"SELECT * FROM balance_fact ORDER BY record_id,field",
 		"SELECT * FROM identity ORDER BY origin,source,source_id",
 		"SELECT * FROM record ORDER BY id",
 		"SELECT * FROM evidence ORDER BY origin,pointer,path",
@@ -314,7 +327,7 @@ func resultDigest(ctx context.Context, q queryer) (string, error) {
 
 func readReport(ctx context.Context, db *sql.DB, report *Report) error {
 	report.Counts, report.Coverage, report.Quality = map[string]int64{}, map[string]int64{}, map[string]int64{}
-	for _, t := range []string{"identity", "record", "evidence", "ranking_publication", "ranking_entry", "ranking_event", "coverage", "source_record_versions", "standard_order", "position_report", "position_lifecycle_candidate", "account_observation", "copier_observation"} {
+	for _, t := range []string{"movement", "balance_fact", "identity", "record", "evidence", "ranking_publication", "ranking_entry", "ranking_event", "coverage", "source_record_versions", "standard_order", "position_report", "position_lifecycle_candidate", "account_observation", "copier_observation"} {
 		var n int64
 		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+t).Scan(&n); err != nil {
 			return err
@@ -329,6 +342,10 @@ func readReport(ctx context.Context, db *sql.DB, report *Report) error {
 		{"SELECT 'logical_keys_with_multiple_versions',count(*) FROM source_record_versions WHERE versions>1", report.Quality},
 		{"SELECT 'deduplicated_mapped_observations',count(*)-(SELECT count(*) FROM record) FROM evidence WHERE status='mapped'", report.Quality},
 		{"SELECT status,count(*) FROM evidence GROUP BY status", report.Quality},
+		{"SELECT 'movement:'||CASE WHEN reason='' THEN 'anchored' ELSE reason END,count(*) FROM movement GROUP BY reason", report.Quality},
+		{"SELECT 'money:'||field||':'||quality||':'||coalesce(unit,'unit_unknown'),count(*) FROM balance_fact GROUP BY field,quality,unit", report.Quality},
+		{"SELECT 'position:'||link_status,count(*) FROM position_chain GROUP BY link_status", report.Quality},
+		{"SELECT 'unknown_available_at',count(*) FROM movement", report.Quality},
 		{"SELECT kind||':'||quality,count(*) FROM coverage GROUP BY kind,quality", report.Coverage},
 		{"SELECT origin||':'||category||':'||key,n FROM input_count ORDER BY 1", report.Quality},
 	} {
@@ -403,6 +420,10 @@ func Audit(ctx context.Context, opt Options) (Report, error) {
 	if err != nil {
 		return r, err
 	}
+	if opt.Resume {
+		return rebuild(ctx, opt, actual)
+	}
+	opt.Base = ""
 	dir, err := os.MkdirTemp(filepath.Dir(opt.Output), ".m03-audit-")
 	if err != nil {
 		return r, err

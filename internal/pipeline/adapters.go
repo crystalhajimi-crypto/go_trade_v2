@@ -76,10 +76,10 @@ func (w *writer) runtimeIdentities(s *snapshot) error {
 // Drive each correlated lookup from the evidence index. With a single
 // import, searching by import_id first replays the entire import per row.
 // Physical scan order is irrelevant: resultDigest sorts by stable keys.
-const archiveEvidenceSQL = `SELECT e.id,e.source,e.source_id,e.dataset,e.record_key,e.raw_hash,e.payload,
+const archiveEvidenceSQL = `SELECT e.rowid,e.id,e.source,e.source_id,e.dataset,e.record_key,e.raw_hash,e.payload,
  EXISTS(SELECT 1 FROM m01_legacy_revision v INDEXED BY m01_revision_evidence CROSS JOIN m01_import_row i INDEXED BY m01_import_revision USING(row_key,revision) WHERE v.evidence_id=e.id AND i.import_id=?),
  (SELECT min(rtrim(v.observed_at,'Z')) || 'Z' FROM m01_legacy_revision v INDEXED BY m01_revision_evidence CROSS JOIN m01_import_row i INDEXED BY m01_import_revision USING(row_key,revision) WHERE v.evidence_id=e.id AND i.import_id=?)
-FROM m01_raw_evidence e`
+FROM m01_raw_evidence e WHERE e.rowid>? ORDER BY e.rowid`
 
 func (w *writer) archiveEvidence(s *snapshot) error {
 	stageLog(w.progress, "archive revision counts")
@@ -89,35 +89,57 @@ func (w *writer) archiveEvidence(s *snapshot) error {
 	if err := s.db.QueryRowContext(w.ctx, `SELECT (SELECT count(*) FROM m01_import_row WHERE import_id=?),(SELECT count(*) FROM m01_raw_evidence)`, s.ImportID).Scan(&total, &evidenceTotal); err != nil {
 		return err
 	}
-	rows, err := s.db.QueryContext(w.ctx, `SELECT v.dataset,v.raw_kind,v.issue FROM m01_legacy_revision v NOT INDEXED CROSS JOIN m01_import_row i INDEXED BY m01_import_revision USING(row_key,revision) WHERE i.import_id=?`, s.ImportID)
-	if err != nil {
-		return err
-	}
-	counts := make(map[string]int64)
-	var n int64
-	for rows.Next() {
-		var dataset, kind, issue string
-		if err = rows.Scan(&dataset, &kind, &issue); err != nil {
-			rows.Close()
+	if w.phase == "revisions" {
+		rows, err := s.db.QueryContext(w.ctx, `SELECT v.rowid,v.dataset,v.raw_kind,v.issue FROM m01_legacy_revision v NOT INDEXED CROSS JOIN m01_import_row i INDEXED BY m01_import_revision USING(row_key,revision) WHERE i.import_id=? AND v.rowid>? ORDER BY v.rowid`, s.ImportID, w.row)
+		if err != nil {
 			return err
 		}
-		if issue == "" {
-			issue = "none"
+		counts := make(map[string]int64)
+		n := w.done
+		var row int64
+		flush := func() error {
+			for k, count := range counts {
+				if err := w.tally("archive", "legacy_revision", k, count); err != nil {
+					return err
+				}
+			}
+			clear(counts)
+			return nil
 		}
-		counts[dataset+"/"+kind+"/"+issue]++
-		n++
-		w.archiveProgress("revisions", n, total)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	if n != total {
-		return fmt.Errorf("archive revision count mismatch: %d/%d", n, total)
-	}
-	for k, count := range counts {
-		if err = w.tally("archive", "legacy_revision", k, count); err != nil {
+		for rows.Next() {
+			var dataset, kind, issue string
+			if err = rows.Scan(&row, &dataset, &kind, &issue); err != nil {
+				rows.Close()
+				return err
+			}
+			if issue == "" {
+				issue = "none"
+			}
+			counts[dataset+"/"+kind+"/"+issue]++
+			n++
+			w.rate("revisions", n, total)
+			if n%w.batch == 0 {
+				if err = flush(); err == nil {
+					err = w.save(cursor{phase: "revisions", row: row, done: n})
+				}
+				if err != nil {
+					rows.Close()
+					return err
+				}
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if n != total {
+			return fmt.Errorf("archive revision count mismatch: %d/%d", n, total)
+		}
+		if err = flush(); err != nil {
+			return err
+		}
+		if err = w.save(cursor{phase: "evidence"}); err != nil {
 			return err
 		}
 	}
@@ -125,18 +147,19 @@ func (w *writer) archiveEvidence(s *snapshot) error {
 	// M01 writes canonical UTC RFC3339Nano. Strip Z before lexical MIN:
 	// a whole second must sort before every fractional part of that second.
 	// Concatenation preserves NULL when there are no known observations.
-	rows, err = s.db.QueryContext(w.ctx, archiveEvidenceSQL, s.ImportID, s.ImportID)
+	rows, err := s.db.QueryContext(w.ctx, archiveEvidenceSQL, s.ImportID, s.ImportID, w.row)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var seen int64
+	seen := w.done
+	var row int64
 	for rows.Next() {
 		var pointer, source, id, kind, logical, h string
 		var payload []byte
 		var linked bool
 		var observed *string
-		if err = rows.Scan(&pointer, &source, &id, &kind, &logical, &h, &payload, &linked, &observed); err != nil {
+		if err = rows.Scan(&row, &pointer, &source, &id, &kind, &logical, &h, &payload, &linked, &observed); err != nil {
 			return err
 		}
 		seen++
@@ -159,17 +182,21 @@ func (w *writer) archiveEvidence(s *snapshot) error {
 			if err = w.exec("INSERT INTO evidence VALUES(?,?,?,?,?,?,?,?,NULL,?,NULL)", "archive", pointer, "", source, id, kind, logical, h, "nonobject_archive_evidence"); err != nil {
 				return err
 			}
-			w.archiveProgress("evidence", seen, evidenceTotal)
+			if err = w.evidenceProgress(seen, evidenceTotal, row); err != nil {
+				return err
+			}
 			continue
 		}
-		approved, e := w.qualified(source, id)
+		approved, e := w.qualified("archive", source, id)
 		if e != nil {
 			return e
 		}
 		if _, e = w.put("archive", pointer, "", source, id, kind, logical, h, observed, m, approved); e != nil {
 			return e
 		}
-		w.archiveProgress("evidence", seen, evidenceTotal)
+		if err = w.evidenceProgress(seen, evidenceTotal, row); err != nil {
+			return err
+		}
 	}
 	if err = rows.Err(); err != nil {
 		return err
@@ -180,10 +207,12 @@ func (w *writer) archiveEvidence(s *snapshot) error {
 	return nil
 }
 
-func (w *writer) archiveProgress(label string, n, total int64) {
-	if w.progress != nil && total > 0 && (n == 1 || n%10000 == 0 || n == total) {
-		stageLog(w.progress, fmt.Sprintf("archive %s %d/%d (%.2f%%)", label, n, total, 100*float64(n)/float64(total)))
+func (w *writer) evidenceProgress(n, total, row int64) error {
+	w.rate("evidence", n, total)
+	if n%w.batch == 0 {
+		return w.save(cursor{phase: "evidence", row: row, done: n})
 	}
+	return nil
 }
 
 // Collector paths are simple slash-delimited keys/array indices, not arbitrary
@@ -236,9 +265,7 @@ func (w *writer) runtimeEvidence(s *snapshot) error {
 		return fmt.Errorf("runtime first observation linkage mismatch")
 	}
 	// One request at a time avoids materializing repeated response payloads.
-	var last string
-	var seen int64
-	var seenPages int64
+	last, seen, seenPages := w.last, w.done, w.pages
 	for {
 		var req, source, subject, endpoint, outcome, hash string
 		var observed int64
@@ -299,12 +326,23 @@ WHERE o.request_id=? ORDER BY o.path`, req)
 				rows.Close()
 				return e
 			}
-			approved, e := w.qualified(src, id)
+			approved, e := w.qualified("runtime", src, id)
 			if e != nil {
 				rows.Close()
 				return e
 			}
 			ts := time.UnixMilli(at).UTC().Format(time.RFC3339Nano)
+			if approved && w.prior {
+				reused, err := w.priorObservation(req, path, src, id, kind, logical, hash, h, ts)
+				if err != nil {
+					rows.Close()
+					return err
+				}
+				if reused {
+					n++
+					continue
+				}
+			}
 			if _, e = w.put("runtime", req, path, src, id, kind, logical, hash, &ts, m, approved); e != nil {
 				rows.Close()
 				return e
@@ -320,6 +358,12 @@ WHERE o.request_id=? ORDER BY o.path`, req)
 			return fmt.Errorf("deep page observation count mismatch")
 		}
 		seen += int64(n)
+		w.rate("runtime observations", seen, total)
+		if seen-w.done >= w.batch || seenPages-w.pages >= 100 {
+			if err = w.save(cursor{phase: "runtime", done: seen, pages: seenPages, last: last}); err != nil {
+				return err
+			}
+		}
 	}
 	var pages, revisions int64
 	if err := s.db.QueryRowContext(w.ctx, "SELECT (SELECT count(*) FROM m01_deep_page),(SELECT count(*) FROM m01_deep_revision)").Scan(&pages, &revisions); err != nil {

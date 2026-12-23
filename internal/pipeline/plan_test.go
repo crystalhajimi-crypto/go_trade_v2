@@ -31,7 +31,7 @@ func TestArchiveIndexedPlan(t *testing.T) {
 	d := openFixture(t, filepath.Join(t.TempDir(), "d.db"))
 	defer d.Close()
 	execTest(t, d, upstreamDDL(t, "internal/legacy/business.go", "businessDDL"))
-	plan := explainPlan(t, d, archiveEvidenceSQL, "import", "import")
+	plan := explainPlan(t, d, archiveEvidenceSQL, "import", "import", 0)
 	t.Log(plan)
 	for _, key := range []string{"m01_revision_evidence (evidence_id=?)", "m01_import_revision (row_key=? AND revision=? AND import_id=?)"} {
 		if strings.Count(plan, key) != 2 {

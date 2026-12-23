@@ -16,7 +16,7 @@ import (
 	"github.com/crystalhajimi-crypto/go_trade_v2/internal/domain"
 )
 
-const Version = "m03-v3.1-retrospective-2"
+const Version = "m03-v3.3-1"
 const maxPayload = 8 << 20
 
 func digest(b []byte) string {
@@ -37,6 +37,7 @@ type Value struct {
 }
 
 type Record struct {
+	EventKey      string                 `json:"event_key,omitempty"`
 	ID            string                 `json:"id"`
 	Trader        domain.SourceTraderKey `json:"trader"`
 	Kind          string                 `json:"kind"`

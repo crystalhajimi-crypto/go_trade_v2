@@ -1,6 +1,6 @@
 # M03 数据治理与加工
 
-2026-12-12 · V3 设计草案，未实现。依赖：M00/M01；市场关联按需依赖M02。
+2026-12-23 · 产品 1.0 合并候选，真实联合验收待完成。下文旧版记录保留供追溯，当前入口和判据以文末 V3.3 为准。依赖 M00/M01，市场关联按需依赖 M02。
 
 职责：身份、排行生命周期、标准订单、聚合行为、持仓重建、资金盈亏与对账。
 
@@ -133,3 +133,37 @@ $archive = "D:\Projects\go_trade_v2\data\m01-business-compact-20261215.db"
 - 相同 SQLite 依赖与 M01 DDL 上复现旧查询按 import_id 遍历整批导入，再按主键查修订，两个关联子查询均有此风险。改为先用 m01_revision_evidence 查 evidence_id，再以 m01_import_revision 覆盖索引查 row_key、revision、import_id。原始证据按物理顺序扫描，摘要仍按稳定键排序。修订分类单次流式统计，核对两阶段总数，来源资格按 origin 和来源身份查主键，不改 M01 或公共 schema。
 - 开发机合成 10000 条一对一关联，查询 LIMIT 100，修复前 123219c 约 2.015 秒，修复后约 1.921 毫秒。仅一次局部查询对比，非全库速度。新增执行计划及断链拒绝测试。全仓 Go 测试通过，真实库耗时、覆盖、重算仍待 Windows 复验。
 - 中止旧验收后确认 m03audit 已退出，保留旧目录。独立 M03 工作区更新后按上文使用冻结 compact，新窗口可用 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\m03-acceptance.ps1 -Archive $archive -FrozenInputsConfirmed。无断点续跑。revisions、evidence 在首条、每万条及结束输出阶段计数和百分比，audit 独立重算会再次从头计数。心跳与阶段百分比分开，不能把单阶段 100% 当成验收通过。
+
+## 2026-12-23 · V3.3 统一验收（含 V3.2，产品 1.0）
+
+以产品计划 8eb14a1 为范围。沿用 M03 独立分支和 PR #19，不逐个验收旧版本。算法 m03-v3.3-1。旧 ffdad1f 暂存文件无法续用。仅操作 M03 文件，不修改上游数据库、准入或公共契约。
+
+### 交付与限制
+
+- 沿用 340498f 的修订关联查询优化。批次同事务保存结果和游标，核对输入 SHA256 和版本。独立重算另存 research.db.recheck.db。中断后原命令同目录重跑，已提交批次可续，未提交批次重做。完整性检查、摘要及整段事务可能重跑。进程心跳同列 UTC 和北京时间，阶段进度只代表当前阶段。
+- 可选 -Base 指向已核验的同算法旧研究库，相同档案可复用。运行快照重新检查，只复用证据指针、内容及时间等一致的标准记录，保留迟到及修订。重新生成派生表，验收始终和独立全量路径比对。activate / rollback 只切换 M03 研究库目录指针，验收不会自动发布。
+- movement、position_chain、balance_fact、account_facts、ranking_summary 和 research_events 供回顾研究。区分来源仓位和推导值，保留价格、数量、方向、时间、金额和单位核对结果。费用、资金费和盈亏分口径保留，未知不补零。边界一致只能提供候选连续关系。缺证据不推断跨来源同人、不把聚合订单拆成逐笔，不推算真实净收益率。
+- 回顾库保持 decision_eligible=false。独立 replay 按 -as-of RFC3339 截断。仅接受有资格和来源证据、品种及单位明确、可追溯基线或前序的事件。区分多空、开加减平反手。修订使旧链失效，重复观察不再触发。输出不携带未来标签。前缀测试比较首个决策时点截断与完整回放的动作，覆盖所供回执，未证明全历史候选池、行情及下游策略无偏。
+
+### 联合验收所需证据
+
+使用同源冻结 compact format-2 和 M01 独立 runtime-v2 备份，禁止直接读取活跃库或复制 WAL 主文件。还需独立可核验的历史可用时间证据。当前 M01 首次观察和档案时间不足以证明决策可用时间。尚未确认真实回执来源，需 M00 协调证据来源及资格时间语义。不得手工猜测或将成交、观察、回填时间冒充首次可用时间。
+
+M03 私有 -Receipts 为 UTF-8 JSONL，每行一个对象。record_id、request、path 绑定 M03 标准记录和 runtime 证据，event_id 为稳定事件标识，proof 指向可复核的原始证明。qualified_at、baseline_at、processed_at、available_at 使用带时区 RFC3339，分别是资格、基线、处理完成和首次可用时间。before 是精确十进制字符串，延续已知链可为 null 并提供 previous_record_id。新链必须有可靠期初。至少两个不同可用时点。外部证明真实性和样本完整性必须复核，程序只能核对引用和内部时序。未提供回执的记录只作回顾。禁止上传原始载荷、身份及本地报告到公开仓库。
+
+### 一次执行与判定
+
+在干净 M03 worktree 中将 $archive、$backup、$receipts 指向上述真实冻结文件。缺回执时脚本提前退出 2，明确指定 -DiagnosticsOnly 可单独排查回顾数据，诊断不签收。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\m03-acceptance.ps1 -Archive $archive -Runtime $backup -Receipts $receipts -FrozenInputsConfirmed
+$LASTEXITCODE
+```
+
+1. 脚本执行全仓测试、vet、构建、加工、重算、取样、对账、回放和前缀检查。异常保留目录，修复原因后按相同输入恢复。退出 2 查看 blockers。独立 CLI accept 输出 JSON，调用者需检查 eligible_for_review。
+2. 脚本退出 0 且 M03_READY_FOR_REVIEW 表示可复核。同一轮核对本地 accept-*.json 中的来源样本、方向、数量、价格、时间、盈亏币种、榜单资格、去重、未知项与排除原因，核实决策证明、覆盖范围及上游依赖状态。不因 complete 或重算一致自动签收。
+3. 真实对账、时间证据及依赖全部通过后，在本节和 #4 记录提交、输入摘要、统计、异常处置及复核结论，完成 M03 产品 1.0。无需另跑 V3.1、V3.2 或 V3.3。当前未获得真实联合验收结果，不关闭 #4。
+
+### 开发验证
+
+Linux 全仓 go test -count=1 ./...、go vet ./...、go build -buildvcs=false ./... 及 Windows amd64 CLI 交叉编译通过。覆盖跨进程强制退出后恢复、变更输入拒绝、增量与重算、修订与冲突、回放前缀、研究库切换及回滚。Linux PowerShell 7 合成联合样本 3 个动作、前缀一致，退出 0。缺回执预检退出 2，缺榜单等样本无法通过。Windows 真机、真实全量库耗时和首次可用证明待验。

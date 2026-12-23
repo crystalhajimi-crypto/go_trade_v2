@@ -15,16 +15,21 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: m03audit build|audit|inspect -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
+		return fmt.Errorf("usage: m03audit build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	archive := fs.String("archive", "", "static M01 compact format-2 snapshot")
 	runtime := fs.String("runtime", "", "static M01 runtime-v2 backup")
 	out := fs.String("out", "", "M03 publication path (build requires new file)")
+	resume := fs.Bool("resume", false, "persist private checkpoints next to output")
+	base := fs.String("base", "", "verified earlier M03 publication with the same frozen archive")
+	receipts := fs.String("receipts", "", "verified availability evidence JSONL, never inferred from observations")
+	asOf := fs.String("as-of", "", "RFC3339 decision cutoff")
+	cat := fs.String("catalog", "", "private M03 publication catalog")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	if *out == "" || fs.NArg() != 0 {
+	if (*out == "" && args[0] != "rollback") || fs.NArg() != 0 {
 		return fmt.Errorf("explicit output path required")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -42,10 +47,24 @@ func run(args []string) error {
 			}
 		}
 	}()
-	opt := pipeline.Options{Archive: *archive, Runtime: *runtime, Output: *out, Progress: os.Stderr}
-	var report pipeline.Report
+	opt := pipeline.Options{Archive: *archive, Runtime: *runtime, Output: *out, Progress: os.Stderr, Resume: *resume, Base: *base}
+	var report any
 	var err error
 	switch args[0] {
+	case "accept":
+		opt.Resume = true
+		report, err = pipeline.Accept(ctx, opt, *receipts)
+	case "activate", "rollback":
+		if *cat == "" {
+			return fmt.Errorf("catalog path required")
+		}
+		report, err = pipeline.Activate(ctx, *cat, *out, args[0] == "rollback")
+	case "replay":
+		cut, e := time.Parse(time.RFC3339Nano, *asOf)
+		if e != nil {
+			return e
+		}
+		report, err = pipeline.ReplayFile(ctx, *out, *receipts, cut)
 	case "build":
 		report, err = pipeline.Build(ctx, opt)
 	case "audit":

@@ -136,6 +136,17 @@ func normalize(source, id, kind string, m map[string]any) (Record, error) {
 			}
 		}
 	}
+	if r.Kind == "order" {
+		// M01 provides a content fingerprint, not a proven exchange order ID.
+		r.EventKey = r.ID
+	}
+	if r.Kind == "event" && scalar(m["id"]) != "" {
+		rawID, _ := json.Marshal(m["id"])
+		r.EventKey = key(source, id, r.Kind, string(rawID))
+	}
+	if r.Kind == "order" || r.Kind == "history" || r.Kind == "event" || r.Kind == "position" {
+		fields = append(fields, spec{"fee", "fee", "feeCurrency", ""}, spec{"funding", "fundingFee", "fundingCurrency", ""})
+	}
 	for _, f := range fields {
 		a := value(m, f)
 		if source == "911quant" && f.name == "equity" && r.Flags["equityStale"] && a.Amount.Value.Known() {
