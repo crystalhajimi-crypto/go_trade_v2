@@ -237,6 +237,9 @@ func rebuild(ctx context.Context, opt Options, actual Report) (Report, error) {
 			err = verifyInputs(ctx, opt, expected)
 		}
 	} else {
+		if opt.ExistingOnly || !os.IsNotExist(e) {
+			return Report{}, fmt.Errorf("independent result unavailable: %w", e)
+		}
 		expected, err = Build(ctx, opt)
 	}
 	if err != nil {

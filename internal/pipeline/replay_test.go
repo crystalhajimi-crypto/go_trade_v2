@@ -276,3 +276,39 @@ func TestObservationReviewAndDecisionIsolation(t *testing.T) {
 		t.Fatal(p, err)
 	}
 }
+
+func TestReportRecoveryOnly(t *testing.T) {
+	o := pair(t, t.TempDir())
+	ctx := t.Context()
+	o.ExistingOnly = true
+	missing := func(path string) {
+		t.Helper()
+		if _, err := Accept(ctx, o, ""); err == nil {
+			t.Fatal("missing result accepted")
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("unexpected rebuild", path)
+		}
+	}
+	missing(o.Output)
+	o.ExistingOnly = false
+	if _, err := Build(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	o.ExistingOnly = true
+	missing(o.Output + ".recheck.db")
+	o.ExistingOnly = false
+	a, err := Accept(ctx, o, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.ExistingOnly = true
+	b, err := Accept(ctx, o, "")
+	if err != nil || !b.RebuildVerified || b.Digest != a.Digest || !reflect.DeepEqual(a.Blockers, b.Blockers) {
+		t.Fatal(err, b.Blockers)
+	}
+	o.Runtime = o.Archive
+	if _, err = Accept(ctx, o, ""); err == nil {
+		t.Fatal("accepted changed input")
+	}
+}

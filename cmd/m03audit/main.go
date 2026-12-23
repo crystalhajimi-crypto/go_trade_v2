@@ -18,6 +18,8 @@ func run(args []string) error {
 		return fmt.Errorf("usage: m03audit preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	reportPath := fs.String("report", "", "new UTF-8 acceptance JSON file, without shell transcoding")
+	existing := fs.Bool("existing-only", false, "require both existing publications, never build")
 	archive := fs.String("archive", "", "static M01 compact format-2 snapshot")
 	runtime := fs.String("runtime", "", "static M01 runtime-v2 backup")
 	out := fs.String("out", "", "M03 publication path (build requires new file)")
@@ -31,6 +33,9 @@ func run(args []string) error {
 	}
 	if (*out == "" && args[0] != "rollback" && args[0] != "preflight") || fs.NArg() != 0 {
 		return fmt.Errorf("explicit output path required")
+	}
+	if (*reportPath != "" || *existing) && args[0] != "accept" {
+		return fmt.Errorf("report and existing-only require accept")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
@@ -55,6 +60,7 @@ func run(args []string) error {
 		report, err = pipeline.Preflight(ctx, opt)
 	case "accept":
 		opt.Resume = true
+		opt.ExistingOnly = *existing
 		report, err = pipeline.Accept(ctx, opt, *receipts)
 	case "activate", "rollback":
 		if *cat == "" {
@@ -82,6 +88,9 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *reportPath != "" {
+		return writeReport(*reportPath, report)
+	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(report)
@@ -91,4 +100,24 @@ func main() {
 		fmt.Fprintln(os.Stderr, "m03audit:", err)
 		os.Exit(1)
 	}
+}
+
+// Keep original UTF-8 bytes even under Windows PowerShell legacy code pages.
+func writeReport(path string, report any) error {
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(data, '\n'))
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
 }

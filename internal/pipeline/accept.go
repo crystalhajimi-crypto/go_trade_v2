@@ -114,6 +114,9 @@ func Accept(ctx context.Context, opt Options, receiptPath string) (Acceptance, e
 	}
 	opt.Resume = true
 	if _, err := os.Lstat(opt.Output); os.IsNotExist(err) {
+		if opt.ExistingOnly {
+			return a, fmt.Errorf("report recovery requires existing research database: %w", err)
+		}
 		if _, err = Build(ctx, opt); err != nil {
 			return a, err
 		}

@@ -34,14 +34,15 @@ CREATE VIEW best_runtime_rank AS SELECT source_id,min(rank) AS best_rank,min(p.o
 `
 
 type Options struct {
-	Archive  string
-	Runtime  string
-	Output   string
-	Progress io.Writer
-	Resume   bool
-	Base     string
-	hook     func(cursor) error
-	batch    int64
+	Archive      string
+	Runtime      string
+	Output       string
+	Progress     io.Writer
+	Resume       bool
+	ExistingOnly bool // Accept must not start either build during report recovery.
+	Base         string
+	hook         func(cursor) error
+	batch        int64
 }
 
 type Report struct {

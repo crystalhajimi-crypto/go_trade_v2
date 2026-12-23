@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory=$true)][string]$Runtime,
     [string]$Receipts,
     [string]$Base,
+    [string]$ExistingDirectory,
     [string]$OutputRoot = "audit-output",
     [switch]$PreflightOnly,
     [switch]$DiagnosticsOnly,
@@ -30,48 +31,65 @@ $commit = git rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw "Unable to identify commit" }
 $dirty = git status --porcelain --untracked-files=normal
 if ($LASTEXITCODE -ne 0 -or $dirty) { throw "Check worktree changes before recording acceptance" }
-$identity = @($commit)
-foreach ($path in @($Archive,$Runtime)) {
-    $item = Get-Item -LiteralPath $path
-    $identity += @($item.FullName,$item.Length,$item.LastWriteTimeUtc.Ticks)
+if ($ExistingDirectory) {
+    if ($Base -or $PreflightOnly) { throw "ExistingDirectory cannot be used with Base or PreflightOnly" }
+    $dir = (Resolve-Path -LiteralPath $ExistingDirectory).Path
+    foreach ($name in @("research.db","research.db.recheck.db","commit.txt")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $dir $name) -PathType Leaf)) { throw "Missing $name. No rebuild started." }
+    }
+} else {
+    $identity = @($commit)
+    foreach ($path in @($Archive,$Runtime)) {
+        $item = Get-Item -LiteralPath $path
+        $identity += @($item.FullName,$item.Length,$item.LastWriteTimeUtc.Ticks)
+    }
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $hasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($identity -join "|")))
+        $key = [BitConverter]::ToString($hash).Replace("-","").Substring(0,20)
+    } finally { $hasher.Dispose() }
+    $dir = (New-Item -ItemType Directory -Force -Path (Join-Path $OutputRoot "m03-v33-$key")).FullName
 }
-$hasher = [System.Security.Cryptography.SHA256]::Create()
-try {
-    $hash = $hasher.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($identity -join "|")))
-    $key = [BitConverter]::ToString($hash).Replace("-","").Substring(0,20)
-} finally { $hasher.Dispose() }
-$dir = (New-Item -ItemType Directory -Force -Path (Join-Path $OutputRoot "m03-v33-$key")).FullName
 $lock = [System.IO.File]::Open((Join-Path $dir "run.lock"),'OpenOrCreate','ReadWrite','None')
 try {
     Write-Host "Audit directory: $dir"
     $exe = Join-Path $dir "m03audit.exe"
     $out = Join-Path $dir "research.db"
-    $commit | Set-Content -LiteralPath (Join-Path $dir "commit.txt")
+    $stamp = [DateTime]::UtcNow.ToString("yyyyMMddTHHmmssfffZ")
+    if ($ExistingDirectory) {
+        Write-Host "Report recovery only. Checking existing publications and frozen inputs."
+        $exe = Join-Path $dir "review-$stamp.exe"
+        $commit | Set-Content -LiteralPath (Join-Path $dir "review-$stamp.commit.txt")
+    } else {
+        $commit | Set-Content -LiteralPath (Join-Path $dir "commit.txt")
+    }
     go build -buildvcs=false -o $exe ./cmd/m03audit
     if ($LASTEXITCODE -ne 0) { throw "CLI build failed" }
-    $check = Join-Path $dir "preflight.json"
-    & $exe preflight -archive $Archive -runtime $Runtime | Set-Content -LiteralPath $check -Encoding UTF8
-    if ($LASTEXITCODE -ne 0) { throw "M03 snapshot check failed" }
-    $pre = Get-Content -LiteralPath $check -Raw -Encoding UTF8 | ConvertFrom-Json
-    Get-Content -LiteralPath $check -Raw -Encoding UTF8
-    if (-not $pre.seed_matched -or ($pre.blockers.Count -gt 0 -and -not $DiagnosticsOnly)) {
-        Write-Warning "M03_BLOCKED: input coverage or seed mismatch. No full build started."
-        exit 2
+    if (-not $ExistingDirectory) {
+        $check = Join-Path $dir "preflight.json"
+        & $exe preflight -archive $Archive -runtime $Runtime | Set-Content -LiteralPath $check -Encoding UTF8
+        if ($LASTEXITCODE -ne 0) { throw "M03 snapshot check failed" }
+        $pre = Get-Content -LiteralPath $check -Raw -Encoding UTF8 | ConvertFrom-Json
+        Get-Content -LiteralPath $check -Raw -Encoding UTF8
+        if (-not $pre.seed_matched -or ($pre.blockers.Count -gt 0 -and -not $DiagnosticsOnly)) {
+            Write-Warning "M03_BLOCKED: input coverage or seed mismatch. No full build started."
+            exit 2
+        }
+        if ($PreflightOnly) { Write-Host "Preflight only. No acceptance performed."; exit 0 }
+        go test -count=1 ./... | Tee-Object -FilePath (Join-Path $dir "test.txt")
+        if ($LASTEXITCODE -ne 0) { throw "go test failed" }
+        go vet ./...
+        if ($LASTEXITCODE -ne 0) { throw "go vet failed" }
+        go build -buildvcs=false ./...
+        if ($LASTEXITCODE -ne 0) { throw "go build failed" }
     }
-    if ($PreflightOnly) { Write-Host "Preflight only. No acceptance performed."; exit 0 }
-    go test -count=1 ./... | Tee-Object -FilePath (Join-Path $dir "test.txt")
-    if ($LASTEXITCODE -ne 0) { throw "go test failed" }
-    go vet ./...
-    if ($LASTEXITCODE -ne 0) { throw "go vet failed" }
-    go build -buildvcs=false ./...
-    if ($LASTEXITCODE -ne 0) { throw "go build failed" }
     $params = @("accept","-archive",$Archive,"-runtime",$Runtime,"-out",$out)
     if ($Base) { $params += @("-base",$Base) }
     if ($Receipts) { $params += @("-receipts",$Receipts) }
-    $stamp = [DateTime]::UtcNow.ToString("yyyyMMddTHHmmssfffZ")
+    if ($ExistingDirectory) { $params += "-existing-only" }
     $json = Join-Path $dir "accept-$stamp.json"
     Write-Host "Progress: UTC and Beijing time. If interrupted, rerun this command with the same inputs."
-    & $exe @params | Set-Content -Encoding UTF8 -LiteralPath $json
+    & $exe @params -report $json
     if ($LASTEXITCODE -ne 0) { throw "M03 processing failed; keep this directory for diagnosis/resume." }
     $a = Get-Content -LiteralPath $json -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not ($a.complete -and $a.rebuild_verified -and $a.mode -eq "retrospective")) { throw "Rebuild verification failed" }

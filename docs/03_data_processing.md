@@ -170,3 +170,15 @@ $LASTEXITCODE
 Linux 全仓 go test -count=1 ./...、go vet ./...、go build -buildvcs=false ./... 及 Windows amd64 CLI 交叉编译通过。覆盖跨进程强制退出后恢复、变更输入拒绝、增量与重算、修订与冲突、回放前缀、研究库切换及回滚。Linux PowerShell 7 合成联合样本 3 个动作、前缀一致，退出 0。24ac2d2 曾在缺回执时提前退出 2，现已按上文分开报告。Windows 真机、真实全量库耗时和首次可用证明待验。
 
 预检修订验证（合成样本）：PowerShell 7 在 UTC 与 America/New_York 环境均保留原始 UTC 和 +08:00 时间字符串。错误摘要退出 2。匹配快照无回执时只进入数据复核，回放为零并明确阻塞。补充测试回执后复用同一发布，3 个动作通过前缀检查。全仓测试、vet、构建及 Windows amd64 交叉编译通过。
+
+### 2026-12-23 · Windows 报告编码与原目录恢复
+
+66307bb 真实预检同源，完整榜单任务 1 批，Binance 订单 10、仓位 15，911Quant 事件 138、仓位 43（版本数）。单批只能检查首批榜单基线。首轮加工及第二轮重算后，Windows PowerShell 在脚本第 76 行 ConvertFrom-Json 抛 ArgumentException，退出 1。日志片段的中文单位出现乱码并丢失结束引号，与 UTF-8 经旧代码页解码一致。旧 CLI 已返回成功，仍需恢复报告确认质量阻塞项，真实验收未通过签收。
+
+accept 的 -report 由 Go 独占创建 UTF-8 文件，保留旧报告。更新分支后，使用原来的冻结输入和原验收目录，勿改用活动库。脚本 -ExistingDirectory 复用旧版 research.db 和 research.db.recheck.db，核验输入及两个结果摘要并重新取样。保留原 commit.txt、程序和测试日志，复核版另存提交号和可执行文件。跳过全仓测试和加工。缺文件、输入或摘要不一致时停止，不回退全量构建。原来使用过回执的场合须同时指定相同回执。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\m03-acceptance.ps1 -Archive $archive -Runtime $backup -ExistingDirectory $originalDirectory -FrozenInputsConfirmed
+```
+
+开发验证通过全仓 Go 测试、vet、构建、Windows amd64 CLI 交叉编译、中文单位与文件名往返、拒绝覆盖、拒绝缺库和输入变更。Linux PowerShell 7 用旧合成库恢复报告，前后两个库和 commit.txt 摘要相同。Windows 真机恢复待确认。退出 0 仍需复核数据与决策各自的限制。
