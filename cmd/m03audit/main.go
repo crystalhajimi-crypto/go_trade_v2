@@ -15,7 +15,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: m03audit preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
+		return fmt.Errorf("usage: m03audit position-fields|preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	reportPath := fs.String("report", "", "new UTF-8 acceptance JSON file, without shell transcoding")
@@ -31,7 +31,7 @@ func run(args []string) error {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	if (*out == "" && args[0] != "rollback" && args[0] != "preflight") || fs.NArg() != 0 {
+	if (*out == "" && args[0] != "rollback" && args[0] != "preflight" && args[0] != "position-fields") || fs.NArg() != 0 {
 		return fmt.Errorf("explicit output path required")
 	}
 	if (*reportPath != "" || *existing) && args[0] != "accept" {
@@ -56,6 +56,8 @@ func run(args []string) error {
 	var report any
 	var err error
 	switch args[0] {
+	case "position-fields":
+		report, err = pipeline.ProbePositionFields(ctx, opt)
 	case "preflight":
 		report, err = pipeline.Preflight(ctx, opt)
 	case "accept":
