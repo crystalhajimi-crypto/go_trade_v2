@@ -74,6 +74,7 @@ func (w *writer) runtimeIdentities(s *snapshot) error {
 }
 
 func (w *writer) archiveEvidence(s *snapshot) error {
+	stageLog(w.progress, "archive revision counts")
 	// Count all imported revisions, including relation-only radar observations.
 	// These are NOT zero-valued standard trades; raw-only links preserve provenance.
 	rows, err := s.db.QueryContext(w.ctx, `SELECT v.dataset,v.raw_kind,v.issue,count(*)
@@ -102,9 +103,13 @@ WHERE import_id=? GROUP BY v.dataset,v.raw_kind,v.issue ORDER BY 1,2,3`, s.Impor
 	if err != nil {
 		return err
 	}
+	stageLog(w.progress, "archive evidence mapping")
+	// M01 writes canonical UTC RFC3339Nano. Strip Z before lexical MIN:
+	// a whole second must sort before every fractional part of that second.
+	// Concatenation preserves NULL when there are no known observations.
 	rows, err = s.db.QueryContext(w.ctx, `SELECT e.id,e.source,e.source_id,e.dataset,e.record_key,e.raw_hash,e.payload,
  EXISTS(SELECT 1 FROM m01_legacy_revision v JOIN m01_import_row i USING(row_key,revision) WHERE v.evidence_id=e.id AND i.import_id=?),
- (SELECT min(v.observed_at) FROM m01_legacy_revision v JOIN m01_import_row i USING(row_key,revision) WHERE v.evidence_id=e.id AND i.import_id=?)
+ (SELECT min(rtrim(v.observed_at,'Z')) || 'Z' FROM m01_legacy_revision v JOIN m01_import_row i USING(row_key,revision) WHERE v.evidence_id=e.id AND i.import_id=?)
 FROM m01_raw_evidence e ORDER BY e.id`, s.ImportID, s.ImportID)
 	if err != nil {
 		return err

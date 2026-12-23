@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/crystalhajimi-crypto/go_trade_v2/internal/pipeline"
 )
@@ -28,6 +29,19 @@ func run(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	start := time.Now()
+	go func() {
+		tick := time.NewTicker(time.Minute)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				fmt.Fprintf(os.Stderr, "m03 heartbeat command=%s elapsed=%s UTC=%s Beijing=%s\n", args[0], now.Sub(start).Round(time.Second), now.UTC().Format(time.RFC3339), now.In(time.FixedZone("CST", 8*3600)).Format(time.RFC3339))
+			}
+		}
+	}()
 	opt := pipeline.Options{Archive: *archive, Runtime: *runtime, Output: *out, Progress: os.Stderr}
 	var report pipeline.Report
 	var err error

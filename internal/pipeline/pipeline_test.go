@@ -358,3 +358,23 @@ func TestRadarMissingBaselineAndUnit(t *testing.T) {
 		}
 	}
 }
+
+func TestArchiveFirstObservationUTC(t *testing.T) {
+	dir := t.TempDir()
+	archive, out := filepath.Join(dir, "archive.db"), filepath.Join(dir, "out.db")
+	makeArchive(t, archive, []byte(`{"symbol":"BTCUSDT","side":"BUY","positionSide":"LONG","executedQty":"1"}`))
+	d := openFixture(t, archive)
+	execTest(t, d, "UPDATE m01_legacy_revision SET observed_at='2026-12-23T00:00:00.000000001Z' WHERE row_key='row'")
+	execTest(t, d, `INSERT INTO m01_legacy_revision SELECT 'early',revision,library,table_name,source,source_id,dataset,record_key,'2026-12-23T00:00:00Z',NULL,raw_kind,evidence_id,payload,field_checks,time_checks,issue FROM m01_legacy_revision WHERE row_key='row'`)
+	execTest(t, d, "INSERT INTO m01_import_row VALUES('import','main','order_fingerprints',2,'early','rev')")
+	d.Close()
+	if _, err := Build(context.Background(), Options{Archive: archive, Output: out}); err != nil {
+		t.Fatal(err)
+	}
+	db := openFixture(t, out)
+	defer db.Close()
+	var got string
+	if err := db.QueryRow("SELECT observed FROM evidence WHERE origin='archive'").Scan(&got); err != nil || got != "2026-12-23T00:00:00Z" {
+		t.Fatalf("earliest UTC: %q %v", got, err)
+	}
+}

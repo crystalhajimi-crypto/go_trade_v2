@@ -71,6 +71,12 @@ func (w *writer) exec(q string, args ...any) error {
 func (w *writer) tally(origin, category, k string, n int64) error {
 	return w.exec("INSERT INTO input_count VALUES(?,?,?,?) ON CONFLICT(origin,category,key) DO UPDATE SET n=n+excluded.n", origin, category, k, n)
 }
+func stageLog(out io.Writer, name string) {
+	if out != nil {
+		now := time.Now().UTC()
+		fmt.Fprintf(out, "m03 UTC=%s Beijing=%s stage=%s\n", now.Format(time.RFC3339), now.In(time.FixedZone("CST", 8*3600)).Format(time.RFC3339), name)
+	}
+}
 func (w *writer) beat() {
 	w.count++
 	if w.progress != nil && w.count%10000 == 0 {
@@ -135,6 +141,7 @@ func Build(ctx context.Context, opt Options) (Report, error) {
 	var archive, run *snapshot
 	var err error
 	if opt.Archive != "" {
+		stageLog(opt.Progress, "archive fingerprint and integrity")
 		archive, err = openSnapshot(ctx, opt.Archive, "archive")
 		if err != nil {
 			return report, err
@@ -199,6 +206,7 @@ func Build(ctx context.Context, opt Options) (Report, error) {
 	// Admit identity evidence before mapping; archive proof and runtime
 	// qualification stay separately queryable, neither becomes acquisition authority.
 	if archive != nil {
+		stageLog(opt.Progress, "archive identities")
 		if err = w.archiveIdentities(archive); err != nil {
 			return report, err
 		}
@@ -233,11 +241,13 @@ func Build(ctx context.Context, opt Options) (Report, error) {
 	}
 	for _, s := range []*snapshot{archive, run} {
 		if s != nil {
+			stageLog(opt.Progress, "verify input unchanged")
 			if err = s.unchanged(ctx); err != nil {
 				return report, err
 			}
 		}
 	}
+	stageLog(opt.Progress, "business digest")
 	report.Digest, err = resultDigest(ctx, tx)
 	if err != nil {
 		return report, err
@@ -246,12 +256,14 @@ func Build(ctx context.Context, opt Options) (Report, error) {
 	if err = w.exec("INSERT INTO manifest VALUES(1,?,?,?,?,?,?)", Version, report.Publication, in, report.Digest, report.PublishedAt, report.Mode); err != nil {
 		return report, err
 	}
+	stageLog(opt.Progress, "commit staging")
 	if err = tx.Commit(); err != nil {
 		return report, err
 	}
 	if err = checkDB(ctx, db); err != nil {
 		return report, err
 	}
+	stageLog(opt.Progress, "report and quality counts")
 	if err = readReport(ctx, db, &report); err != nil {
 		return report, err
 	}
@@ -386,6 +398,7 @@ func Inspect(ctx context.Context, path string) (Report, error) {
 // inputs and compares the canonical digest, not SQLite physical file bytes.
 func Audit(ctx context.Context, opt Options) (Report, error) {
 	var r Report
+	stageLog(opt.Progress, "inspect before rebuild")
 	actual, err := Inspect(ctx, opt.Output)
 	if err != nil {
 		return r, err

@@ -16,7 +16,7 @@ import (
 	"github.com/crystalhajimi-crypto/go_trade_v2/internal/domain"
 )
 
-const Version = "m03-v3.1-retrospective-1"
+const Version = "m03-v3.1-retrospective-2"
 const maxPayload = 8 << 20
 
 func digest(b []byte) string {
