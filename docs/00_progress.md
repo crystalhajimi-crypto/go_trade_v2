@@ -2,7 +2,7 @@
 
 ## 2026-12-23 · 产品 1.0 范围已记录
 
-见[路线](00_roadmap.md)和 ADR-025。仅规划变更，未验收 Web、跨应用提醒或直接跟随回测。跟踪 [M01](https://github.com/crystalhajimi-crypto/go_trade_v2/issues/2)、[M02](https://github.com/crystalhajimi-crypto/go_trade_v2/issues/3)、[M03](https://github.com/crystalhajimi-crypto/go_trade_v2/issues/4) 的真实验收，分别记录分支与主线证据。M06–M09 按首版子集实施，模块完整清单继续保留。
+见[路线](00_roadmap.md)和 ADR-025。回测仓位已选 D。每次交付分别记录 1.0 范围验收、后续候选及模块剩余工作，详见路线中的各模块交付节奏。仅规划变更，未验收 Web、跨应用提醒或直接跟随回测。跟踪 [M01](https://github.com/crystalhajimi-crypto/go_trade_v2/issues/2)、[M02](https://github.com/crystalhajimi-crypto/go_trade_v2/issues/3)、[M03](https://github.com/crystalhajimi-crypto/go_trade_v2/issues/4) 的真实验收，分别记录分支与主线证据。M06–M09 按首版子集实施，模块完整清单继续保留。
 
 ## 历史记录
 
