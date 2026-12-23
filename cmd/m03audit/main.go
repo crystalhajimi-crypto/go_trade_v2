@@ -15,7 +15,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: m03audit position-fields|preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
+		return fmt.Errorf("usage: m03audit estimate|position-fields|preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	reportPath := fs.String("report", "", "new UTF-8 acceptance JSON file, without shell transcoding")
@@ -34,7 +34,10 @@ func run(args []string) error {
 	if (*out == "" && args[0] != "rollback" && args[0] != "preflight" && args[0] != "position-fields") || fs.NArg() != 0 {
 		return fmt.Errorf("explicit output path required")
 	}
-	if (*reportPath != "" || *existing) && args[0] != "accept" {
+	if args[0] == "estimate" && (*reportPath == "" || *asOf != "" || *archive != "" || *runtime != "" || *receipts != "") {
+		return fmt.Errorf("estimate requires -out existing-research.db -report new-private.json only")
+	}
+	if (*reportPath != "" && args[0] != "estimate" || *existing) && args[0] != "accept" {
 		return fmt.Errorf("report and existing-only require accept")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -56,6 +59,15 @@ func run(args []string) error {
 	var report any
 	var err error
 	switch args[0] {
+	case "estimate":
+		study, e := pipeline.EstimatePositions(ctx, *out)
+		if e != nil {
+			return e
+		}
+		if e = writeReport(*reportPath, study); e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(study.Counts)
 	case "position-fields":
 		report, err = pipeline.ProbePositionFields(ctx, opt)
 	case "preflight":
