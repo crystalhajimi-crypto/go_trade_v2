@@ -13,6 +13,7 @@ import (
 
 // Estimates never enter the research publication or the replay API.
 type PositionStudy struct {
+	NetOrders        []NetSeries
 	Digest           string
 	LastOrders       []LastOrderEstimate
 	RadarHistory     []RadarHistoryRow
@@ -256,6 +257,7 @@ func (s *PositionStudy) appendSeries(k positionKey, g *positionSeries) {
 		prior, next := g.positions[i-1], g.positions[i]
 		if !instant(prior.OpenTime).Equal(instant(next.OpenTime)) && !instant(prior.CloseTime).IsZero() && !instant(prior.CloseTime).Before(instant(next.OpenTime)) {
 			g.invalid = true
+			s.Counts["overlapping_history_pairs"]++
 		}
 	}
 	start := 0
@@ -293,6 +295,7 @@ func (s *PositionStudy) appendSeries(k positionKey, g *positionSeries) {
 				if !instant(o.SourceTime).Before(next) {
 					conflict = true
 					g.invalid = true
+					s.Counts["order_spans_opening"]++
 				}
 			}
 			if !instant(p.CloseTime).IsZero() && instant(o.EventTime).After(instant(p.CloseTime)) {
@@ -315,7 +318,7 @@ func EstimatePositions(ctx context.Context, path string) (PositionStudy, error) 
 	if e != nil {
 		return s, e
 	}
-	s.StudyVersion = "m03-position-2"
+	s.StudyVersion = "m03-position-3"
 	s.Coverage = report.Coverage
 	s.Publication = report.Publication
 	s.Digest = report.Digest
@@ -365,7 +368,27 @@ func EstimatePositions(ctx context.Context, path string) (PositionStudy, error) 
 		if r.Kind == "position" {
 			side = strings.ToUpper(strings.TrimSpace(r.ReportedSide))
 		}
-		if r.Symbol == "" || r.Trader.ExternalID == "" || (side != "LONG" && side != "SHORT") {
+		if r.Kind == "order" {
+			if !r.Side.Valid() {
+				r.Side = domain.Side(strings.ToUpper(strings.TrimSpace(r.ReportedSide)))
+				if r.Side.Valid() {
+					s.Counts["normalized_order_side"]++
+				}
+			}
+			switch {
+			case r.Symbol == "":
+				s.Counts["unsupported_missing_symbol"]++
+			case r.Trader.ExternalID == "":
+				s.Counts["unsupported_missing_trader"]++
+			case !r.Side.Valid():
+				s.Counts["unsupported_buy_sell"]++
+			case !r.PositionSide.Valid():
+				s.Counts["unsupported_position_side"]++
+			case side == "BOTH":
+				s.Counts["net_order"]++
+			}
+		}
+		if r.Symbol == "" || r.Trader.ExternalID == "" || (side != "LONG" && side != "SHORT" && !(side == "BOTH" && r.Kind == "order")) || r.Kind == "order" && !r.Side.Valid() {
 			s.Counts["unsupported_"+r.Kind]++
 			continue
 		}
@@ -398,6 +421,10 @@ func EstimatePositions(ctx context.Context, path string) (PositionStudy, error) 
 	for _, k := range keys {
 		if e = ctx.Err(); e != nil {
 			return s, e
+		}
+		if k.side == "BOTH" {
+			s.netSeries(k, groups)
+			continue
 		}
 		first := len(s.Windows)
 		s.appendSeries(k, groups[k])
@@ -437,7 +464,7 @@ func EstimatePositions(ctx context.Context, path string) (PositionStudy, error) 
 			s.OrderLedgers = append(s.OrderLedgers, l)
 		}
 	}
-	if len(s.Windows)+len(s.Radar)+len(s.RadarHistory) == 0 {
+	if len(s.Windows)+len(s.Radar)+len(s.RadarHistory)+len(s.NetOrders) == 0 {
 		return s, fmt.Errorf("no supported position evidence")
 	}
 	return s, nil

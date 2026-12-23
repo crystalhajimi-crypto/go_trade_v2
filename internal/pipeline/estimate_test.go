@@ -66,7 +66,7 @@ func TestStudyOnPublication(t *testing.T) {
 		t.Fatal(e)
 	}
 	s, e := EstimatePositions(t.Context(), o.Output)
-	if e != nil || s.DecisionEligible || s.Counts["radar_open"] != 1 || s.Counts["unsupported_order"] != 3 {
+	if e != nil || s.DecisionEligible || s.Counts["radar_open"] != 1 || s.Counts["net_order"] != 3 || s.Counts["unsupported_order"] != 0 {
 		t.Fatal(e, s.Counts)
 	}
 }

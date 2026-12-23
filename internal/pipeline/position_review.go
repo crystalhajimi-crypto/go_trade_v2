@@ -33,6 +33,9 @@ func ReviewPositionStudy(ctx context.Context, path string) (PositionStudy, Posit
 	v = PositionReview{StudyVersion: s.StudyVersion, Publication: s.Publication, Digest: s.Digest, ExistingPairMatched: true, Counts: s.Counts, Coverage: s.Coverage, Blockers: []string{}, Verdict: "DATA_REVIEW_REQUIRED"}
 	n := s.Counts
 	total := n["unsupported_order"]
+	for _, net := range s.NetOrders {
+		total += len(net.Changes)
+	}
 	for _, w := range s.Windows {
 		total += len(w.Orders)
 	}

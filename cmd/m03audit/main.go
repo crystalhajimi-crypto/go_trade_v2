@@ -15,9 +15,10 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: m03audit position-review|estimate|position-fields|preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
+		return fmt.Errorf("usage: m03audit full-review|position-review|estimate|position-fields|preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	minimum := fs.Int("min-copiers", 30, "minimum unique portfolios per complete cohort")
 	reportPath := fs.String("report", "", "new UTF-8 acceptance JSON file, without shell transcoding")
 	existing := fs.Bool("existing-only", false, "require both existing publications, never build")
 	archive := fs.String("archive", "", "static M01 compact format-2 snapshot")
@@ -37,6 +38,12 @@ func run(args []string) error {
 	studyMode := args[0] == "estimate" || args[0] == "position-review"
 	if studyMode && (*reportPath == "" || *asOf != "" || *archive != "" || *runtime != "" || *receipts != "") {
 		return fmt.Errorf("position review requires -out existing-research.db -report new-private.json only")
+	}
+	if args[0] == "full-review" {
+		if *runtime == "" || *reportPath == "" || *archive != "" || *receipts != "" || *asOf != "" || *resume || *base != "" || *cat != "" {
+			return fmt.Errorf("full-review requires -runtime frozen-backup -out existing-research.db -report new-private.json")
+		}
+		studyMode = true
 	}
 	if (*reportPath != "" && !studyMode || *existing) && args[0] != "accept" {
 		return fmt.Errorf("report and existing-only require accept")
@@ -60,6 +67,25 @@ func run(args []string) error {
 	var report any
 	var err error
 	switch args[0] {
+	case "full-review":
+		fmt.Fprintln(os.Stderr, "1/3 Verify frozen runtime, publication and copier batches")
+		f, e := pipeline.ReviewFollowers(ctx, *out, *runtime, *minimum)
+		if e != nil {
+			return e
+		}
+		fmt.Fprintln(os.Stderr, "2/3 Reconcile position evidence and independent database")
+		ps, v, e := pipeline.ReviewPositionStudy(ctx, *out)
+		if e != nil {
+			return e
+		}
+		if v.Digest != f.Summary.Digest || v.Publication != f.Summary.Publication {
+			return fmt.Errorf("publication changed")
+		}
+		fmt.Fprintln(os.Stderr, "3/3 Write private research report", *reportPath)
+		if e = writeReport(*reportPath, map[string]any{"Followers": f, "Positions": ps, "PositionReview": v}); e != nil {
+			return e
+		}
+		report = map[string]any{"Followers": f.Summary, "Positions": v}
 	case "position-review":
 		fmt.Fprintln(os.Stderr, "Verifying existing research and independent result. No rebuild.")
 		study, summary, e := pipeline.ReviewPositionStudy(ctx, *out)
