@@ -196,6 +196,14 @@ func readBatches(ctx context.Context, runtime, db *sql.DB, s *FollowStudy) error
 }
 
 func ReviewFollowers(ctx context.Context, path, backup string, minSamples int) (FollowStudy, error) {
+	db, e := openResearch(ctx, path)
+	if e != nil {
+		return FollowStudy{}, e
+	}
+	defer db.Close()
+	return reviewFollowersDB(ctx, db, backup, minSamples, &Report{})
+}
+func reviewFollowersDB(ctx context.Context, db *sql.DB, backup string, minSamples int, report *Report) (FollowStudy, error) {
 	var s FollowStudy
 	if minSamples < 1 {
 		return s, fmt.Errorf("positive sample floor required")
@@ -205,11 +213,6 @@ func ReviewFollowers(ctx context.Context, path, backup string, minSamples int) (
 		return s, e
 	}
 	defer r.db.Close()
-	db, e := openResearch(ctx, path)
-	if e != nil {
-		return s, e
-	}
-	defer db.Close()
 	var in []byte
 	if e = db.QueryRowContext(ctx, "SELECT inputs FROM manifest WHERE id=1").Scan(&in); e != nil {
 		return s, e
@@ -227,7 +230,7 @@ func ReviewFollowers(ctx context.Context, path, backup string, minSamples int) (
 	if !found {
 		return s, fmt.Errorf("runtime differs from publication input")
 	}
-	report, e := Inspect(ctx, path)
+	*report, e = inspectDB(ctx, db)
 	if e != nil {
 		return s, e
 	}

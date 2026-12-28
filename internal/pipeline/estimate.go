@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -29,6 +30,7 @@ type PositionStudy struct {
 	Radar            []RadarChange
 }
 type OrderWindow struct {
+	BalanceCheck                                           string `json:",omitempty"`
 	History                                                *HistoryFacts
 	Timing                                                 *CycleTiming
 	LinearGross                                            domain.Decimal
@@ -99,6 +101,14 @@ func (s *PositionStudy) radarChange(r Record, revised bool) {
 			}
 			if q := qty(r, "quantity"); q.Known() && (e != nil || q != d || r.Amounts["quantity"].Unit != u) {
 				x.Candidate = "quantity_conflict"
+				switch {
+				case r.Amounts["quantity"].Unit != u:
+					s.Counts["radar_conflict_unit"]++
+				case ds == 0:
+					s.Counts["radar_conflict_unchanged"]++
+				default:
+					s.Counts["radar_conflict_delta"]++
+				}
 			}
 		}
 	}
@@ -182,6 +192,16 @@ func estimateWindow(k positionKey, orders []Record, pos *Record, ambiguous bool)
 		w.Status = "closing_not_covered"
 		return w
 	}
+	for _, name := range []string{"max_qty", "closed_qty"} {
+		if unit := pos.Amounts[name].Unit; unit != "" && first.Amounts["quantity"].Unit != "" && unit != first.Amounts["quantity"].Unit {
+			w.Status = "mixed_units"
+			w.BalanceCheck = "unit_mismatch"
+			return w
+		}
+	}
+	if !closed.IsZero() {
+		w.BalanceCheck = balanceResult(k.side, orders, *pos)
+	}
 	cur, peak, reduced := zero(), zero(), zero()
 	steps := make([]Behavior, len(orders))
 	for i, r := range orders {
@@ -232,9 +252,12 @@ func estimateWindow(k positionKey, orders []Record, pos *Record, ambiguous bool)
 
 func (s *PositionStudy) appendSeries(k positionKey, g *positionSeries) {
 	sort.SliceStable(g.orders, func(i, j int) bool { return instant(g.orders[i].EventTime).Before(instant(g.orders[j].EventTime)) })
-	sort.SliceStable(g.positions, func(i, j int) bool { return instant(g.positions[i].OpenTime).Before(instant(g.positions[j].OpenTime)) })
+
 	add := func(w OrderWindow) {
 		s.Counts[w.Status]++
+		if w.BalanceCheck != "" {
+			s.Counts["hedge_check_"+w.BalanceCheck]++
+		}
 		if w.History != nil && w.History.DurationMS != nil {
 			s.Counts["binance_reported_duration"]++
 		}
@@ -252,31 +275,15 @@ func (s *PositionStudy) appendSeries(k positionKey, g *positionSeries) {
 		}
 		s.Windows = append(s.Windows, w)
 	}
-	// Overlapping distinct lifecycles cannot be attributed by symbol alone.
-	for i := 1; i < len(g.positions); i++ {
-		prior, next := g.positions[i-1], g.positions[i]
-		if !instant(prior.OpenTime).Equal(instant(next.OpenTime)) && !instant(prior.CloseTime).IsZero() && !instant(prior.CloseTime).Before(instant(next.OpenTime)) {
-			g.invalid = true
-			s.Counts["overlapping_history_pairs"]++
-		}
-	}
+	lives := intervals(g.positions)
 	start := 0
-	for i := 0; i < len(g.positions); {
-		p := g.positions[i]
-		a := instant(p.OpenTime)
-		j := i + 1
-		conflict := g.invalid
-		for j < len(g.positions) && instant(g.positions[j].OpenTime).Equal(a) {
-			n := g.positions[j]
-			if instant(n.SourceTime).Equal(instant(p.SourceTime)) || instant(n.SourceTime).IsZero() || instant(p.SourceTime).IsZero() {
-				conflict = true
-			}
-			if instant(n.SourceTime).After(instant(p.SourceTime)) {
-				p = n
-			}
-			j++
+	var spanningUntil time.Time
+	for i, v := range lives {
+		p, a := v.p, v.start
+		conflict := g.invalid || v.bad || !spanningUntil.Before(a)
+		if v.bad {
+			s.Counts["ambiguous_position_interval"]++
 		}
-		// Orders may be placed before the actual opening fill.
 		from := start
 		for from < len(g.orders) && instant(g.orders[from].SourceTime).Before(a) {
 			from++
@@ -287,25 +294,28 @@ func (s *PositionStudy) appendSeries(k positionKey, g *positionSeries) {
 		end := from
 		for end < len(g.orders) {
 			o := g.orders[end]
-			if j < len(g.positions) {
-				next := instant(g.positions[j].OpenTime)
-				if !instant(o.EventTime).Before(next) {
+			placed, updated := instant(o.EventTime), instant(o.SourceTime)
+			// An order placed after this close belongs to a gap or a later window.
+			if !v.end.IsZero() && placed.After(v.end) {
+				break
+			}
+			if i+1 < len(lives) {
+				next := lives[i+1].start
+				if !placed.Before(next) {
 					break
 				}
-				if !instant(o.SourceTime).Before(next) {
+				if !updated.Before(next) {
 					conflict = true
-					g.invalid = true
+					if updated.After(spanningUntil) {
+						spanningUntil = updated
+					}
 					s.Counts["order_spans_opening"]++
 				}
-			}
-			if !instant(p.CloseTime).IsZero() && instant(o.EventTime).After(instant(p.CloseTime)) {
-				break
 			}
 			end++
 		}
 		add(estimateWindow(k, g.orders[from:end], &p, conflict))
 		start = end
-		i = j
 	}
 	if start < len(g.orders) {
 		add(estimateWindow(k, g.orders[start:], nil, g.invalid))
@@ -313,20 +323,23 @@ func (s *PositionStudy) appendSeries(k positionKey, g *positionSeries) {
 }
 
 func EstimatePositions(ctx context.Context, path string) (PositionStudy, error) {
-	s := PositionStudy{Scope: "retrospective only; unverified coverage; quantities at last observed order, never live", Counts: map[string]int{}}
-	report, e := Inspect(ctx, path)
+	db, e := openResearch(ctx, path)
 	if e != nil {
-		return s, e
+		return PositionStudy{}, e
 	}
-	s.StudyVersion = "m03-position-3"
+	defer db.Close()
+	report, e := inspectDB(ctx, db)
+	if e != nil {
+		return PositionStudy{}, e
+	}
+	return estimateDB(ctx, db, report)
+}
+func estimateDB(ctx context.Context, db *sql.DB, report Report) (PositionStudy, error) {
+	s := PositionStudy{Scope: "retrospective only; unverified coverage; quantities at last observed order, never live", Counts: map[string]int{}}
+	s.StudyVersion = "m03-position-4"
 	s.Coverage = report.Coverage
 	s.Publication = report.Publication
 	s.Digest = report.Digest
-	db, e := openResearch(ctx, path)
-	if e != nil {
-		return s, e
-	}
-	defer db.Close()
 	rows, e := db.QueryContext(ctx, `SELECT normalized,(SELECT min(rtrim(e.observed,'Z'))||'Z' FROM evidence e WHERE e.record_id=record.id) FROM record WHERE (source='binance_copy' AND kind IN ('order','position')) OR (source='911quant' AND kind IN ('event','history')) ORDER BY id`)
 	if e != nil {
 		return s, e
@@ -424,6 +437,8 @@ func EstimatePositions(ctx context.Context, path string) (PositionStudy, error) 
 		}
 		if k.side == "BOTH" {
 			s.netSeries(k, groups)
+			x := &s.NetOrders[len(s.NetOrders)-1]
+			x.FirstObservedUTC = observed[x.LastRecord]
 			continue
 		}
 		first := len(s.Windows)

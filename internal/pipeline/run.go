@@ -384,6 +384,11 @@ func Inspect(ctx context.Context, path string) (Report, error) {
 		return r, err
 	}
 	defer db.Close()
+	return inspectDB(ctx, db)
+}
+func inspectDB(ctx context.Context, db *sql.DB) (Report, error) {
+	var r Report
+	var err error
 	db.SetMaxOpenConns(1)
 	if err = checkDB(ctx, db); err != nil {
 		return r, err

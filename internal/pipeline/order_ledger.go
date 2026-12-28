@@ -215,7 +215,7 @@ func orderLedger(k positionKey, g *positionSeries, windows []OrderWindow) OrderL
 			pivot = j
 		}
 		switch p.Status {
-		case "peak_conflict", "closed_volume_conflict", "closing_conflict", "ambiguous_history", "inconsistent_path":
+		case "mixed_units", "peak_conflict", "closed_volume_conflict", "closing_conflict", "ambiguous_history", "inconsistent_path":
 			conflict = true
 		}
 	}

@@ -68,13 +68,7 @@ func run(args []string) error {
 	var err error
 	switch args[0] {
 	case "full-review":
-		fmt.Fprintln(os.Stderr, "1/3 Verify frozen runtime, publication and copier batches")
-		f, e := pipeline.ReviewFollowers(ctx, *out, *runtime, *minimum)
-		if e != nil {
-			return e
-		}
-		fmt.Fprintln(os.Stderr, "2/3 Reconcile position evidence and independent database")
-		ps, v, e := pipeline.ReviewPositionStudy(ctx, *out)
+		f, ps, v, e := pipeline.FullReview(ctx, *out, *runtime, *minimum, os.Stderr)
 		if e != nil {
 			return e
 		}
