@@ -1,6 +1,6 @@
 # 产品 1.0 跟单表现、每日 Top10 与仓位数据交接
 
-2026-12-23 · [M03 任务 #4](https://github.com/crystalhajimi-crypto/go_trade_v2/issues/4) · [实现与验收命令（固定版本）](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/29bbf3bb0aae22a5cc34b2a70c1f4e002b295c4e/docs/03_data_processing.md) · [M00 产品路线基线](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/8eb14a1/docs/00_roadmap.md)
+2026-12-23 · [M03 任务 #4](https://github.com/crystalhajimi-crypto/go_trade_v2/issues/4) · [实现与验收命令（固定版本）](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/b153b00b2f75e928133a7becfc8a2cd4d6e4dfbb/docs/03_data_processing.md) · [M00 产品路线基线](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/8eb14a1/docs/00_roadmap.md)
 
 产品 1.0 已确认增加跟单者基础盈利统计和基础 Top10 筛选。优先判断跟单者能否获得收益，带单者自身高收益不能替代跟单者表现。完整画像、六维权重和优化策略留待后续验证。此页记录跨模块交接，公共契约变更由 M00 协调。
 
@@ -10,6 +10,7 @@
 |---|---|---|
 | [ab236c7](https://github.com/crystalhajimi-crypto/go_trade_v2/commit/ab236c7) · m03-position-2 | 用户双库一致，48,200 条订单已计数，其中 24,818 条未分类。1,373 组末仓中 535 组估计为零、106 组估计非零、732 组未知 | DATA_REVIEW_REQUIRED。未分类原因、实际在仓和准确率仍待核实 |
 | [29bbf3b](https://github.com/crystalhajimi-crypto/go_trade_v2/commit/29bbf3b) · m03-position-3、copier-basic-1 | feature/m03-governance-v3.1 已提供 full-review。全仓测试、专项竞态检查、静态检查、Windows 编译及模拟库命令通过 | 2026-12-24 真实库运行退出 0，双库一致，两项均待业务复核。新版本未签收，M01/M02 各自验收状态独立 |
+| [b153b00](https://github.com/crystalhajimi-crypto/go_trade_v2/commit/b153b00) · m03-position-4 | 2026-12-28 冻结库 48,200 条订单唯一归属，双向末仓可估 931/1,373，单向 174/641 | 仅回顾估计，2,776 个原始数值匹配周期未确认单位。两个报告仍待复核，禁止用于决策 |
 | 产品 1.0 后续接入 | M04 正式发布、实时监控、API、网页与跟随回测待各模块实施及验收 | 当前脚本仅离线复核，未启动定时任务，未生成可执行信号 |
 
 读取分支时先核对提交和 Issue 最新验收记录。旧设计中的“未实现”按原日期理解。代码已推送、已合入主线、真实数据已验收分别记录。下游不得直接读取本机私有报告或把它当作稳定接口。
