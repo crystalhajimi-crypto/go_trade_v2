@@ -6,6 +6,8 @@
 
 遵循 [架构](00_architecture.md)、[数据底座](00_data_foundation.md)、[契约](00_contracts.md)。本模块不得越权修改公共接口或其他模块。
 
+产品 1.0 交接见[行情可用时间与成交口径](03_top10_handoff.md)。接入前核对分支版本及真实验收状态。
+
 ## 市场能力清单
 旧行情连接 wss://fstream.binance.com/market/stream?streams=!markPrice@arr@1s，原QuoteBook只存最新标记价。新项目不直接复用未经验证的路由。
 | 流/接口 | 数据 | 默认策略 |
