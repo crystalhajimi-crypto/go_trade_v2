@@ -105,6 +105,7 @@ func TestCopierPublication(t *testing.T) {
 	if e != nil || s.Summary.DecisionEligible || s.Summary.Counts["verified_rows"] != 1 || s.Summary.Verdict != "DATA_REVIEW_REQUIRED" {
 		t.Fatal(e, s.Summary)
 	}
+	checkSpotFixture(t, o)
 	if _, e := ReviewFollowers(t.Context(), o.Output, o.Archive, 1); e == nil {
 		t.Fatal("unbound runtime")
 	}

@@ -15,9 +15,10 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: m03audit full-review|position-review|estimate|position-fields|preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
+		return fmt.Errorf("usage: m03audit spot-check|full-review|position-review|estimate|position-fields|preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	previous := fs.String("previous", "", "optional earlier v3 full-review JSON for spot-check")
 	minimum := fs.Int("min-copiers", 30, "minimum unique portfolios per complete cohort")
 	reportPath := fs.String("report", "", "new UTF-8 acceptance JSON file, without shell transcoding")
 	existing := fs.Bool("existing-only", false, "require both existing publications, never build")
@@ -34,6 +35,23 @@ func run(args []string) error {
 	}
 	if (*out == "" && args[0] != "rollback" && args[0] != "preflight" && args[0] != "position-fields") || fs.NArg() != 0 {
 		return fmt.Errorf("explicit output path required")
+	}
+	if args[0] == "spot-check" {
+		if *reportPath == "" || *runtime != "" || *archive != "" || *existing || *resume || *asOf != "" || *receipts != "" || *cat != "" || *base != "" {
+			return fmt.Errorf("spot-check requires -out research.db -report existing-v4.json [-previous v3.json]")
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer cancel()
+		a, e := pipeline.SpotCheck(ctx, *out, *reportPath, *previous)
+		if e != nil {
+			return e
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(a)
+	}
+	if *previous != "" {
+		return fmt.Errorf("-previous only for spot-check")
 	}
 	studyMode := args[0] == "estimate" || args[0] == "position-review"
 	if studyMode && (*reportPath == "" || *asOf != "" || *archive != "" || *runtime != "" || *receipts != "") {
