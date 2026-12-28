@@ -101,6 +101,7 @@ func (s *PositionStudy) radarChange(r Record, revised bool) {
 			}
 			if q := qty(r, "quantity"); q.Known() && (e != nil || q != d || r.Amounts["quantity"].Unit != u) {
 				x.Candidate = "quantity_conflict"
+				s.Counts["radar_evidence_"+radarEvidence(r)]++
 				switch {
 				case r.Amounts["quantity"].Unit != u:
 					s.Counts["radar_conflict_unit"]++
@@ -140,8 +141,8 @@ func estimateWindow(k positionKey, orders []Record, pos *Record, ambiguous bool)
 	}
 	first := orders[0]
 	w.BaseAsset, w.QuoteAsset, w.Unit = first.Base, first.Quote, first.Amounts["quantity"].Unit
-	if w.Unit == "" {
-		w.Unit = "executedQty_raw"
+	if strings.EqualFold(strings.TrimSpace(w.Unit), "executedQty_raw") {
+		w.Unit = ""
 	}
 	net := zero()
 	var prev time.Time
@@ -190,6 +191,7 @@ func estimateWindow(k positionKey, orders []Record, pos *Record, ambiguous bool)
 	}
 	if !closed.IsZero() && (closed.Before(opened) || instant(orders[len(orders)-1].EventTime).After(closed) || prev.Before(closed)) {
 		w.Status = "closing_not_covered"
+		w.BalanceCheck = closeEvidence(k.side, orders, *pos)
 		return w
 	}
 	for _, name := range []string{"max_qty", "closed_qty"} {
@@ -256,7 +258,11 @@ func (s *PositionStudy) appendSeries(k positionKey, g *positionSeries) {
 	add := func(w OrderWindow) {
 		s.Counts[w.Status]++
 		if w.BalanceCheck != "" {
-			s.Counts["hedge_check_"+w.BalanceCheck]++
+			if w.Status == "closing_not_covered" {
+				s.Counts["close_gap_"+w.BalanceCheck]++
+			} else {
+				s.Counts["hedge_check_"+w.BalanceCheck]++
+			}
 		}
 		if w.History != nil && w.History.DurationMS != nil {
 			s.Counts["binance_reported_duration"]++
@@ -336,7 +342,7 @@ func EstimatePositions(ctx context.Context, path string) (PositionStudy, error) 
 }
 func estimateDB(ctx context.Context, db *sql.DB, report Report) (PositionStudy, error) {
 	s := PositionStudy{Scope: "retrospective only; unverified coverage; quantities at last observed order, never live", Counts: map[string]int{}}
-	s.StudyVersion = "m03-position-4"
+	s.StudyVersion = "m03-position-5"
 	s.Coverage = report.Coverage
 	s.Publication = report.Publication
 	s.Digest = report.Digest
@@ -382,6 +388,7 @@ func estimateDB(ctx context.Context, db *sql.DB, report Report) (PositionStudy, 
 			side = strings.ToUpper(strings.TrimSpace(r.ReportedSide))
 		}
 		if r.Kind == "order" {
+			s.Counts["order_unit_"+quantityEvidence(r)]++
 			if !r.Side.Valid() {
 				r.Side = domain.Side(strings.ToUpper(strings.TrimSpace(r.ReportedSide)))
 				if r.Side.Valid() {
@@ -466,6 +473,9 @@ func estimateDB(ctx context.Context, db *sql.DB, report Report) (PositionStudy, 
 				s.Counts["last_nonzero_estimate"]++
 			}
 			s.Counts["ledger_"+l.Status]++
+			if l.Status == "anchor_conflict" {
+				s.Counts["anchor_reason_"+l.ConflictReason]++
+			}
 			for _, c := range l.MinimumScenarioCycles {
 				if c.Ended && !c.PartialStart {
 					s.Counts["minimum_scenario_closed_cycles"]++

@@ -79,7 +79,7 @@ func TestLedgerReverseAndConflict(t *testing.T) {
 	}
 	p.Opened = ledgerTime(1)
 	l = orderLedger(k, g, []OrderWindow{p})
-	if l.Status != "anchor_conflict" || l.AnchorFinal.Known() || l.Anchors[0].Residual.String() != "200" {
+	if l.ConflictReason != "incompatible_anchors" || l.Status != "anchor_conflict" || l.AnchorFinal.Known() || l.Anchors[0].Residual.String() != "200" {
 		t.Fatal(l)
 	}
 	rows[1].EventTime = rows[0].EventTime

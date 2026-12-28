@@ -187,7 +187,7 @@ func (a *SpotSummary) followers(ctx context.Context, dbPath string, f FollowStud
 // SpotCheck consumes existing reports. Optional previous is the version-3
 // full-review of this same publication. It is never used to select traders.
 func SpotCheck(ctx context.Context, path, current, previous string) (SpotSummary, error) {
-	a := SpotSummary{Version: "spot-1", Verdict: "DATA_REVIEW_REQUIRED", Checks: map[string]int{}, Findings: map[string]int{}}
+	a := SpotSummary{Version: "spot-2", Verdict: "DATA_REVIEW_REQUIRED", Checks: map[string]int{}, Findings: map[string]int{}}
 	db, e := openResearch(ctx, path)
 	if e != nil {
 		return a, e
@@ -223,8 +223,8 @@ func SpotCheck(ctx context.Context, path, current, previous string) (SpotSummary
 		return a, e
 	}
 	s, v, c := &f.Positions, f.PositionReview, f.Followers.Summary
-	if pub == "" || digest == "" || s.Publication != pub || s.Digest != digest || s.StudyVersion != "m03-position-4" || v.StudyVersion != s.StudyVersion || v.Publication != pub || v.Digest != digest || !v.ExistingPairMatched || !maps.Equal(v.Counts, s.Counts) || c.Digest != digest || c.Publication != pub || c.Version != "copier-basic-1" || s.DecisionEligible || v.DecisionEligible || c.DecisionEligible {
-		return a, fmt.Errorf("expected matching retrospective v4 report")
+	if pub == "" || digest == "" || s.Publication != pub || s.Digest != digest || (s.StudyVersion != "m03-position-4" && s.StudyVersion != "m03-position-5") || v.StudyVersion != s.StudyVersion || v.Publication != pub || v.Digest != digest || !v.ExistingPairMatched || !maps.Equal(v.Counts, s.Counts) || c.Digest != digest || c.Publication != pub || c.Version != "copier-basic-1" || s.DecisionEligible || v.DecisionEligible || c.DecisionEligible {
+		return a, fmt.Errorf("expected matching retrospective v4/v5 report")
 	}
 	rows, e := db.QueryContext(ctx, `SELECT normalized FROM record WHERE (source='binance_copy' AND kind IN ('order','position')) OR (source='911quant' AND kind='event')`)
 	if e != nil {
@@ -329,6 +329,45 @@ func SpotCheck(ctx context.Context, path, current, previous string) (SpotSummary
 	if e = a.followers(ctx, path, f.Followers); e != nil {
 		return a, e
 	}
+	// Recompute current rules without writing or trusting the legacy estimates.
+	fresh, err := estimateDB(ctx, db, Report{Publication: pub, Digest: digest})
+	if err != nil {
+		return a, err
+	}
+	if err = fresh.reconcileOrders(int64(total)); err != nil {
+		return a, err
+	}
+	for _, k := range []string{"unique_stream_orders", "closing_not_covered", "ledger_anchor_conflict", "radar_quantity_conflict"} {
+		if fresh.Counts[k] != v.Counts[k] {
+			return a, fmt.Errorf("evidence count mismatch: %s", k)
+		}
+	}
+	for k, n := range fresh.Counts {
+		if strings.HasPrefix(k, "net_close_gap_") || strings.HasPrefix(k, "close_gap_") || strings.HasPrefix(k, "anchor_reason_") || strings.HasPrefix(k, "order_unit_") || strings.HasPrefix(k, "radar_evidence_") {
+			a.Findings[k] = n
+		}
+	}
+	for _, x := range fresh.LastOrders {
+		switch x.Method {
+		case "uncovered_close", "anchor_conflict":
+			if x.Quantity.Known() || x.LinearAverage.Known() {
+				return a, fmt.Errorf("unsafe last estimate")
+			}
+			a.Checks["withheld_"+x.Method]++
+		}
+	}
+	for prefix, k := range map[string]string{"close_gap_": "closing_not_covered", "anchor_reason_": "ledger_anchor_conflict", "radar_evidence_": "radar_quantity_conflict", "order_unit_": "orders_accounted"} {
+		sum := 0
+		for key, n := range fresh.Counts {
+			if strings.HasPrefix(key, prefix) {
+				sum += n
+			}
+		}
+		if sum != fresh.Counts[k] {
+			return a, fmt.Errorf("incomplete classification: %s", k)
+		}
+	}
+	a.Checks["v5_recomputed"] = 1
 	a.Checks["completed"] = 1
 	return a, nil
 }

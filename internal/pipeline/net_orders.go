@@ -108,7 +108,9 @@ func (s *PositionStudy) netSeries(k positionKey, groups map[positionKey]*positio
 		}
 		match := estimateWindow(h, segment, &p, false)
 		s.Counts["net_check_"+match.Status]++
-		if match.BalanceCheck != "" {
+		if match.Status == "closing_not_covered" {
+			s.Counts["net_close_gap_"+match.BalanceCheck]++
+		} else if match.BalanceCheck != "" {
 			s.Counts["net_balance_"+match.BalanceCheck]++
 		}
 		if match.Status == "historical_flat_candidate" && (match.BalanceCheck == "unit_match" || match.BalanceCheck == "raw_match") {
@@ -158,8 +160,8 @@ func (x *NetSeries) project(p, last Record, tail []Record) {
 		prev = instant(r.SourceTime)
 	}
 	x.Unit = last.Amounts["quantity"].Unit
-	if x.Unit == "" {
-		x.Unit = "executedQty_raw"
+	if strings.EqualFold(strings.TrimSpace(x.Unit), "executedQty_raw") {
+		x.Unit = ""
 	}
 	x.SignedLast, x.Tail, x.LastLinearAverage = q, steps, avg
 	x.LastStatus = "matched_close"

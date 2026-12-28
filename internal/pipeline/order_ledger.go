@@ -12,7 +12,7 @@ import (
 // minimum of the observed path. Flat anchors are independent position evidence.
 type OrderLedger struct {
 	Trader, Symbol, Direction, Market, Contract, BaseAsset, QuoteAsset, Unit string
-	Status                                                                   string
+	Status, ConflictReason                                                   string
 	MinimumInitial, MinimumFinal, NetChange                                  domain.Decimal
 	AnchorInitial, AnchorFinal                                               domain.Decimal
 	Anchors                                                                  []FlatCheck
@@ -201,12 +201,16 @@ func orderLedger(k positionKey, g *positionSeries, windows []OrderWindow) OrderL
 	}
 	pivot := -1
 	conflict := g.invalid
+	if conflict {
+		l.ConflictReason = "invalid_history"
+	}
 	for _, p := range windows {
 		if p.PositionRecord == "" {
 			continue
 		}
 		if !instant(p.Closed).IsZero() && (instant(p.Closed).Before(instant(p.Opened)) || strings.EqualFold(p.ReportedStatus, "OPEN")) {
 			conflict = true
+			l.ConflictReason = "invalid_boundary"
 		}
 		if j := l.checkBoundary(p.Opened, p.PositionRecord, "open", prefix); j >= 0 {
 			pivot = j
@@ -217,6 +221,7 @@ func orderLedger(k positionKey, g *positionSeries, windows []OrderWindow) OrderL
 		switch p.Status {
 		case "mixed_units", "peak_conflict", "closed_volume_conflict", "closing_conflict", "ambiguous_history", "inconsistent_path":
 			conflict = true
+			l.ConflictReason = p.Status
 		}
 	}
 	if pivot < 0 {
@@ -238,11 +243,13 @@ func orderLedger(k positionKey, g *positionSeries, windows []OrderWindow) OrderL
 	}
 	initial := reverse[0]
 	if n, _ := initial.Cmp(start); n < 0 {
+		l.ConflictReason = "below_minimum"
 		conflict = true
 	}
 	for i, a := range l.Anchors {
 		d, e := initial.Sub(a.ImpliedInitial)
 		if e != nil || d != zero() {
+			l.ConflictReason = "incompatible_anchors"
 			conflict = true
 		}
 		l.Anchors[i].Residual = d

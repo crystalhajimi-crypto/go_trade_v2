@@ -36,12 +36,25 @@ func run(args []string) error {
 	if (*out == "" && args[0] != "rollback" && args[0] != "preflight" && args[0] != "position-fields") || fs.NArg() != 0 {
 		return fmt.Errorf("explicit output path required")
 	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	start := time.Now()
+	go func() {
+		tick := time.NewTicker(time.Minute)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				fmt.Fprintf(os.Stderr, "m03 heartbeat command=%s elapsed=%s UTC=%s Beijing=%s\n", args[0], now.Sub(start).Round(time.Second), now.UTC().Format(time.RFC3339), now.In(time.FixedZone("CST", 8*3600)).Format(time.RFC3339))
+			}
+		}
+	}()
 	if args[0] == "spot-check" {
 		if *reportPath == "" || *runtime != "" || *archive != "" || *existing || *resume || *asOf != "" || *receipts != "" || *cat != "" || *base != "" {
-			return fmt.Errorf("spot-check requires -out research.db -report existing-v4.json [-previous v3.json]")
+			return fmt.Errorf("spot-check requires -out research.db -report existing-v4-or-v5.json [-previous v3.json]")
 		}
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-		defer cancel()
 		a, e := pipeline.SpotCheck(ctx, *out, *reportPath, *previous)
 		if e != nil {
 			return e
@@ -66,21 +79,6 @@ func run(args []string) error {
 	if (*reportPath != "" && !studyMode || *existing) && args[0] != "accept" {
 		return fmt.Errorf("report and existing-only require accept")
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-	start := time.Now()
-	go func() {
-		tick := time.NewTicker(time.Minute)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case now := <-tick.C:
-				fmt.Fprintf(os.Stderr, "m03 heartbeat command=%s elapsed=%s UTC=%s Beijing=%s\n", args[0], now.Sub(start).Round(time.Second), now.UTC().Format(time.RFC3339), now.In(time.FixedZone("CST", 8*3600)).Format(time.RFC3339))
-			}
-		}
-	}()
 	opt := pipeline.Options{Archive: *archive, Runtime: *runtime, Output: *out, Progress: os.Stderr, Resume: *resume, Base: *base}
 	var report any
 	var err error

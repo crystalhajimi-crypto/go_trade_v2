@@ -187,7 +187,7 @@ func replay(ctx context.Context, path string, receipts []Receipt, asOf time.Time
 		return a.record.ID < b.record.ID
 	})
 	type state struct {
-		last             string
+		last, unit       string
 		after            domain.Decimal
 		event, available time.Time
 	}
@@ -239,7 +239,7 @@ func replay(ctx context.Context, path string, receipts []Receipt, asOf time.Time
 			versions[c.key] = c.stream
 			instrument := domain.InstrumentKey{Venue: r.Venue, Market: r.Market, ContractType: r.ContractType, Symbol: r.Symbol}
 			unit := r.Amounts["quantity"].Unit
-			if c.key == "" || unit == "" || !r.PositionSide.Valid() || instrument.Validate() != nil {
+			if c.key == "" || quantityEvidence(r) != "explicit" || !r.PositionSide.Valid() || instrument.Validate() != nil {
 				block("unverified_instrument")
 				continue
 			}
@@ -247,7 +247,7 @@ func replay(ctx context.Context, path string, receipts []Receipt, asOf time.Time
 			before := x.Before
 			if x.Previous != "" {
 				st, ok := states[c.stream]
-				if !ok || st.last != x.Previous || !event.After(st.event) || !x.AvailableAt.After(st.available) || st.available.After(x.ProcessedAt) || before.Known() && before != st.after {
+				if !ok || st.unit != unit || st.last != x.Previous || !event.After(st.event) || !x.AvailableAt.After(st.available) || st.available.After(x.ProcessedAt) || before.Known() && before != st.after {
 					block("discontinuity")
 					continue
 				}
@@ -267,6 +267,10 @@ func replay(ctx context.Context, path string, receipts []Receipt, asOf time.Time
 					continue
 				}
 			} else {
+				if reason := radarEvidence(r); reason != "matched" {
+					block("radar_" + reason)
+					continue
+				}
 				if r.Behavior == nil || r.Behavior.Before != before {
 					block("baseline_conflict")
 					continue
@@ -281,7 +285,7 @@ func replay(ctx context.Context, path string, receipts []Receipt, asOf time.Time
 				block("unknown_behavior")
 				continue
 			}
-			states[c.stream] = state{r.ID, b.After, event, x.AvailableAt}
+			states[c.stream] = state{r.ID, unit, b.After, event, x.AvailableAt}
 			result.Actions = append(result.Actions, Action{c.key, r.ID, r.Trader, instrument, r.PositionSide, unit, r.EventTime, c.observed.UTC(), x.AvailableAt.UTC(), b, x.Proof})
 		}
 		i = j

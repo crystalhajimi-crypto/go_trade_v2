@@ -136,6 +136,19 @@ type LastOrderEstimate struct {
 func lastOrder(l OrderLedger, tail *OrderLedger, windows []OrderWindow, rows []Record, observed map[string]domain.Timestamp) LastOrderEstimate {
 	r := rows[len(rows)-1]
 	x := LastOrderEstimate{Trader: l.Trader, Symbol: l.Symbol, Direction: l.Direction, Market: l.Market, Contract: l.Contract, Unit: l.Unit, Method: l.Status, LastRecord: r.ID, OrderTime: r.EventTime, Updated: r.SourceTime, FirstObservedUTC: observed[r.ID], MinimumFinal: l.MinimumFinal}
+	if l.Status == "anchor_conflict" {
+		return x
+	}
+	// A later reported close without a covering execution breaks continuity.
+	// A separate tail after that close can still be examined independently.
+	if tail == nil {
+		for _, w := range windows {
+			if w.Status == "closing_not_covered" && !instant(w.Closed).Before(instant(r.SourceTime)) {
+				x.Method = "uncovered_close"
+				return x
+			}
+		}
+	}
 	if l.AnchorFinal.Known() {
 		x.Quantity = l.AnchorFinal
 		x.LinearAverage = l.Steps[len(l.Steps)-1].Anchored.LinearAverage
