@@ -125,3 +125,9 @@ $LASTEXITCODE
 - Linux / Go 1.25.0，离线使用已缓存依赖，go mod verify：PASS；go test -mod=readonly -count=1 -cover ./...：9 个包全部 PASS；internal/signal 语句覆盖率 81.5%。
 - go vet -mod=readonly ./...、go build -mod=readonly ./...、gofmt 检查、git diff --cached --check：均 PASS。测试覆盖八动作、质量和历史时间门禁、缺失值、时效、重复/冲突、撤销、重启、事务回滚、live/replay 隔离、M08 字段和有界分页。
 - Windows 本机脚本尚未运行；并发 race 专项、长期运行、真实输入适配、真实 D10 验收和 M07/M08 端到端均未验证。M06 1.0 核心工程交付候选可供评审，不标记最终完成；真实数据状态仍 NOT_READY。不关闭 Issue #7。
+
+### Windows 本机集中验收补录（2026-12-29）
+
+- 用户在 `D:\Projects\go_trade_v2_m06` 成功创建独立 Worktree，检出 `feature/m06-product-1.0` 的代码提交 `2dcd9af`，执行 `scripts/m06-acceptance.ps1`。实际日志：all modules verified；9/9 包测试通过；internal/signal 3.072s，覆盖率 81.5%；脚本最终输出 M06 engineering checks: PASS，退出码 0。
+- 由该脚本的逐步退出码门禁确认 go mod verify、go test、go vet、go build、git diff --check 均通过。本次工程验收采用临时测试数据，没有启动真实采集、业务库写入、live 通知或真实订单。Windows 工程验收状态由待执行更新为 PASS；不需要为纯文档补录重复跑本轮测试。
+- M06 产品 1.0 Route A 核心工程验收已通过 Linux 与用户本机 Windows；允许 M07/M08 使用隔离合成数据并行开发。M03/M04 正式发布、M00 公共契约确认、真实适配及 D10 真实数据验收仍 NOT_READY；并发 race 专项、长期运行及端到端联调尚未验证。未合并 main，Issue #7 保持开放；禁止将工程验收等同于可用真实信号、回测或弹窗已联通。
