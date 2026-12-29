@@ -1,5 +1,28 @@
 # 项目进度与验收
 
+## 2026-12-29 · 产品 1.0 上下游核查
+
+结论为真实全链路未就绪。以下按分支固定提交记录，main 为 3415e68。核对范围包括 Issue #1–#10、开放 PR、模块验收记录和关键调用点。工程通过沿用已记录的运行证据，本次仅做静态核对，未运行用户私有数据库或在线采集。总控路线见 [PR #20](https://github.com/crystalhajimi-crypto/go_trade_v2/pull/20)，选人交接见 [PR #21](https://github.com/crystalhajimi-crypto/go_trade_v2/pull/21)。
+
+| 模块与证据 | 当前状态 | 下一项可验证交付 |
+|---|---|---|
+| M00 [8eb14a1](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/8eb14a1af516e77182095430a2bc4e442f73708e/docs/00_roadmap.md) | 基础 #1 已关闭，跨模块发布待验收 | 按[接口契约](00_contracts.md)核对版本、时间、回执和拒绝路径 |
+| M01 [28d1042](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/28d1042449c14c8fa1fed9f94185fb553ede7cd5/docs/01_trader_collection.md) | 双源两小时实测中 Radar 完成，Binance 约 613 秒退出 1。第 9 页总数 1784 变 1786，已有 400 条前缀不能代表完整窗口 | 隔离分页漂移、短窗增量与分段补缺、核实保证金排序、八排序首屏和分层调度。保留 gap 与原预算，短测通过再做 72h |
+| M02 [1a97254](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/1a972543632d314102b99978a107aa4308a8cdb8/docs/02_market_data.md) | 行情专项通过，24h 与真实恢复未验收 | 先协调共享预算。回测另需所选区间的资金费结算、标记价及无结算时段证据 |
+| M03 [a803801](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/a8038019228a4c6651a053e23bb9daffc22ab986/docs/03_data_processing.md) | spot-2 分类验证通过。48200 条订单明确数量单位 0，末仓有冲突，决策时间待证 | 对照原始样本核实数量单位、合约乘数、盈亏币种、期初和时间，验证回执与回放前缀。无需原样重跑冻结库 |
+| M04 [d6f3d3c](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/d6f3d3c867eb33aa65e81d16935310df7a817147/docs/04_trader_research.md) | 冻结库生成 199 份画像，两日研究候选 1/0，未获决策资格 | 抽查分母、币种、排除原因和有效期，等待 M01 样本与 M03 正式发布，不凑 Top10 |
+| M05 #6 | 未见独立交付，路线 A 无新增因子依赖 | 复用 M02，暂不阻塞 |
+| M06 [9362a49](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/9362a496231b1d7ba1f0d2de649b716b73893bd3/docs/06_signal_strategy.md) | Linux 与 Windows 工程检查通过 | 核验正式行为和名单输入、去重与时效、真实 D10，交接 M07/M08 |
+| M07 [dc3a96e](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/dc3a96ea5a9ca1650b0e186ccda0dd76ee9b96b8/docs/07_backtest_simulation.md) | 工程检查通过，已含 M06 9362a49，固定金额及权益比例已实现 | 补正式 VerifiedSource，校验六类证据和逐笔账本；空服务未就绪符合预期 |
+| M08 [4e428c6](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/4e428c6de8d70ad6d9257a62fed3e5ffb4d21349/docs/08_backend_deployment.md) | 本地服务和通知框架已有，交易员详情、Top10、行情、信号、实验仍为 503 | 先验证匹配版本 M01 只读查询和通知重连。真实发布按能力逐项接入 |
+| M09 #10 | 本次未见远端实现分支或交付 PR | 先对接状态、榜单、任务和消息，展示 503 原因；实测最小化、切换应用、重连去重 |
+
+### 联调顺序
+
+1. M01 修复与 M03 原始证据复核并行。M02 单独排稳定性，未协调共享预算前不并发拉取。M08/M09 可在隔离环境验证已实现 API 和显式未就绪状态。
+2. M03 → M04 已跑通离线读取。验证正式发布后，M04 将当时有效的名单供下一轮 M01 调度和 M06 使用。未获授权时不扩大采集。M06 → M07 可继续隔离回放测试。
+3. M06 → M08 → M09 验证一次有效实时事件只提醒一次。M02 + M06 → M07 → M08 → M09 核对同一实验的逐笔、账户和展示。两条链分别留证，回放禁止进入实时通知。
+
 ## 2026-12-23 · 产品 1.0 范围已记录
 
 见[路线](00_roadmap.md)和 ADR-025。回测仓位已选 D。每次交付分别记录 1.0 范围验收、后续候选及模块剩余工作，详见路线中的各模块交付节奏。仅规划变更，未验收 Web、跨应用提醒或直接跟随回测。跟踪 [M01](https://github.com/crystalhajimi-crypto/go_trade_v2/issues/2)、[M02](https://github.com/crystalhajimi-crypto/go_trade_v2/issues/3)、[M03](https://github.com/crystalhajimi-crypto/go_trade_v2/issues/4) 的真实验收，分别记录分支与主线证据。M06–M09 按首版子集实施，模块完整清单继续保留。
