@@ -119,3 +119,32 @@ $LASTEXITCODE
 - Go 1.25.0 Linux：全仓 `go test ./... -count=1` 通过；M04 测试（含 CLI 参数、输出隔离及覆盖边界）通过。新增模块竞态检查 `go test -mod=readonly -race -cover ./internal/traderresearch ./cmd/m04audit` 通过，语句覆盖率分别 62.5% / 48.3%，并非全覆盖。
 - `go vet ./...`、`go mod verify` 通过；开发环境 worktree 的 VCS 状态探测异常，使用 `go build -buildvcs=false ./...` 通过全仓构建；`GOOS=windows GOARCH=amd64` 同样禁用 VCS 探测交叉编译通过（未在真实 Windows 运行）。
 - 固定合成样本的盈亏/回撤、持仓、去重、采样/完整批验证、排序上限、截止时间与未来输入前缀一致性专项通过；未取得真实冻结库，未执行本节真实验收。M03 仍需原始证据核对，实际每日候选数量不得预填。
+
+## 2026-12-29 · 产品 1.0 集中交付及 Windows 实机冻结数据运行（#5）
+
+开发代码 c0784ca（7 文件、+1449 行；7 个文件涵盖统计、筛选、M03 适配、审计 CLI、两组测试和本文档）。M03 计算基线 b4a7f68；随后 a803801 仅新增 M03 spot-2 真实证据记录，未改变代码或计算版本，不要求针对该文档提交重算相同冻结输入。
+
+### 实机证据
+
+用户在独立 worktree `D:\Projects\go_trade_v2_m04`、分支 `feature/m04-product-1.0`、c0784ca 工作树干净状态执行集中脚本。全仓 `go test ./...` 全部 12 个包通过（含 cmd/m04audit、internal/traderresearch、internal/pipeline）；后续无错误通过 `go vet ./...`、`go build ./...` 的退出码检查；`m04audit` 使用冻结 research.db / research.db.recheck.db 和匹配的 M01 runtime 备份生成私有报告，退出 0。证据为用户提供的实际控制台匿名汇总，未读取私有逐行报告或原始交易所载荷。
+
+- reference UTC: 2026-12-29T00:00:00Z；version=m04-basic-1；m03_position_version=m03-position-5；m03_follower_version=copier-basic-1。
+- publication: 6fcbbc6d879b6726cca5f8beacb4e351f1ee7083edc2a94c6f31630cac5e3bb5；digest: 99a753f026495788498aca00495b4614c5665af5fd4da1a51d233571688263d2。
+- profiles=199；batches=3（M04 输出批次记录数；不等同完整合格批次，M03 已记录完整批次 2、604 行）。
+- 2026-12-17T00:00:00Z：Initial=100，Screened=1，Selected=1，research_candidates。
+- 2026-12-18T00:00:00Z：Initial=100，Screened=0，Selected=0，insufficient_sample。
+- status=M03_DATA_REVIEW_REQUIRED，real_acceptance=false，decision_eligible=false。运行成功与业务验证未通过并不矛盾。不得宣称两个日期产生正式 Top10 或交易资格，不得把 199 份画像视为 199 名已验收交易员。
+
+### 交付结论与续接边界
+
+| 范围 | 本轮结论 |
+|---|---|
+| M04 产品 1.0 离线统计与筛选代码、固定样本、自动检查 | 已交付，通过 |
+| Windows 独立 worktree、冻结库加载与报告明细生成 | 实机运行通过，已取得匿名汇总 |
+| 原始证据分层抽样、逐行盈亏币种、时间、分母及候选排除原因独立对账；同版本实际明细重复性 | 未取得充分证据，待核实；不因退出 0 签收 |
+| 真实账户权益最大回撤与杠杆、有效数量单位 | 缺证保持未知；不把来源或平仓曲线当真实权益 |
+| M01 八排序首屏实际采集、完整复筛调度、每日运行 | M04 负责算法，真实采集和调度依赖 M01；不得将合成测试冒充在线覆盖 |
+| M03 数据验收及 M00 正式发布/可用时间契约 | 依赖未关闭；M06/M07 禁止消费回顾候选，M08/M09 可继续独立设计或模拟，但不发布正式研究结果 |
+| V4.2+ 深度指标、独立能力/风险/可信度评分、群体成败和行情关联 | 不是本轮已实现的产品 1.0 范围；按 M00 后续路线图分期 |
+
+交付仅指已实现的产品 1.0 离线研究功能和实机运行证据。Issue #5 保持 OPEN、PR #22 保持 draft；不改变公共契约或其他模块。无需再重复执行同一次冻结输入的完整审计；后续优先利用已生成的私有报告核对明细与上游新增证据，仅在输入/算法或对账要求发生变化时复算。
