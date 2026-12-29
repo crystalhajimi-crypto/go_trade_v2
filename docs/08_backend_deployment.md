@@ -71,3 +71,63 @@ V0 仅由 M00 确立服务和任务边界；V8 完整开发以对应依赖的真
 自动检查建议 go test ./...、go vet ./...、go build ./... 及目标平台集成/竞态测试；真实验收单列环境、提交、数据路径、样本、命令、日志与实际结果。工时、硬件、负载、SLO、备份保留和恢复目标在进入 V8 前按实测确定，当前不承诺数字或预购服务器。未决公共契约与跨模块修改由 M00 协调。
 
 本次仅设计记录，未修改代码、公共文档、其他模块或 Issue 状态；下一步等待 M00 和前序模块验收，届时复核最新仓库和本机证据后启动 V8.1。
+
+## 2026-12-29 · 产品 1.0 本地服务集中交付（Issue #9）
+
+基线 main `3415e687`（已合入 M01 V1.6–V1.7）；独立分支 `feature/m08-product-1.0`，独立 worktree。另读取 M00 产品路线 `docs/m00-product-1-0@8eb14a1`、M03 [跨模块交接](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/e1465f285a61f935197e1cb190c7d25e0b445277/docs/03_top10_handoff.md)、M03 最新分支 `a8038019`、M04 `d6f3d3c`、M01 集成 `a771f1f`。用户正式启动 M08，本次优先独立本地服务，VPS、系统通知及桌面客户端不纳入。保留历史 V8 完整清单，不以产品 1.0 子集关闭整个 Issue。
+
+### 实现与接入边界
+
+- `cmd/m08server` 独立进程，M08 自有 SQLite 状态库，复用 M00 storage；拒绝将非 M08 库当作状态库，不创建或改写业务库。单实例锁、防止同一状态路径双写；异常退出留锁，须确认旧进程及其 worker 全部停止才允许手工删除锁。初次创建异常留下数据库供检查，不覆盖。
+- `internal/m08` 后台轮询 M01 已有 CLI（固定命令、固定参数、绝对路径、无 shell）。分支独立，不假定 M01 V1.8 代码已合入；用户明确指定经验证的最新 M01 编译产物与现有 runtime，禁止使用旧版 binary 打开新版库。查询 API 只读最近成功内存快照，不触发 CLI、联网或全量计算。
+- M01 CLI 结果映射：status/latest/deep-status/deep-jobs/events；排名只公开名次、稳定不透明 trader_id、来源 PNL 字符串，禁止将原始响应、私有报告、原始来源身份、guard 路径暴露给网页。榜单失败保留最后结果，标记 stale；无发布返回 not_ready。轮询间隔 15s（一次轮询耗时另计）；监管路径不声称实时成交级时延。实际 M01 运行库与二进制联合验收仍待用户执行；默认不启动任何采集。
+- 任务管理：只有启动时显式 `-allow-live` 才允许已验证 M01 来源的 worker/刷新及已知 job 的 pause/resume/cancel；每个目标同时最多一个由 M08 发出的命令、总并发四个。worker 复用 M01 现有共享预算及授权，Binance 4/25、911Quant 2/1、24h 为保守起始参数（与 M01 既有命令一致）；非页面生命周期。任务接收记录与 HTTP 请求分离，命令 ID 幂等，完成状态和通知同事务提交。HTTP 202 仅表示本地受理；具体采集作业状态以 M01 为准。后端异常重启将未知 queued/running 标为 interrupted，不自动重放或重置预算。退出可中止外部 worker；M01 必须按原恢复规程核对在途请求、租约及预算后才能再启动，尚未实际验证 Windows 强退恢复。禁止旧采集器及其他 live worker 同时启动。
+- 通知以 SQLite 单调 seq 重放，读取和已读分离，事件/上游游标同事务；M01 排名生命周期事件按 runtime 命名空间及持久 ID 去重。相同 event key 内容冲突拒绝。业务事件保留不静默清理；当前无归档/保留上限和备份演练，需监测磁盘。更换/回滚 runtime 或备份须核对游标，禁止旧状态库盲目套用到新库。
+- 产品 1.0 优先 SSE (`fetch` 流式读，Bearer Authorization)，替代历史设计中的 WebSocket 本地推送；仅是 M08/M09 本地接口实现选择，公共契约待 M00 确认。最大 8 个连接、单批 100、写超时 5 秒，断线按 seq 重连，不为每个客户端缓存无界消息。游标超过最近 seq 返回 409，客户端清除游标重新同步并按稳定 key 去重。浏览器已关闭期间后台仍保存消息，关闭网页后的即时跨应用弹窗不属于 M08；M09 置顶小窗单独验收。
+- 交易提醒持久化方法 `PublishTrade` 验证 live、DecisionEligible、证据、版本、事件/观察/可用时间、有效期、动作及幂等键；**尚无已获许可的真实 M06 信号输入**，不提供公开伪造信号 API，不从离线 M03/M04 私有报告或历史重放发送实盘提醒。当前只可复核合成测试链路。
+- M03 冻结库 DATA_REVIEW_REQUIRED，48,200 条明确数量单位 0、DecisionEligible=false；M04 199 画像、3 批输出、日选 1/0 仅研究候选，real_acceptance=false。M02、M03、M04、M06、M07 尚未协调正式读取/发布接口，在 M08 明确 not_ready，不补零，不将候选视为正式 Top10。M03 交接要求的历史仓位、当前推算、交易记录、余额历史、跟单分页四字段升降序、日名单依据/覆盖，待正式发布字段契约后接入。M08 不修改其他模块，不直接读取研究库私有表或报告。
+- 默认监听 127.0.0.1:8078，必须设置至少 32 字符的本地 Bearer token 环境变量；禁止外网绑定，CORS 仅显式精确 loopback origin，token 不放 URL/日志，拒绝真实资金交易。M09 不将 token 写进源码或持久化到公有配置；开发环境由用户会话配置。无 VPS、TLS 远端、多用户、实盘下单接口。
+
+### M09 本地 HTTP v1 契约（本模块实际路由）
+
+| 方法/路径 | 请求与响应 |
+|---|---|
+| GET /healthz | 进程活性，不含业务数据；其余接口需 Bearer token |
+| GET /api/v1/status | 各能力状态、M01 状态、深采状态、活跃命令、最新检查时间、真实交易=false |
+| GET /api/v1/rankings | limit 1–100，offset 0–1000；下一页须原样传 publication，返回 next_offset；发布变动 409 要求重查第一页；未发布 503、失败仍保留 stale 数据 |
+| GET /api/v1/jobs | M01 状态与最近任务列表（各深采源最多100条），不是虚拟调度队列 |
+| POST /api/v1/commands | JSON id/action/target；start_worker 目标 binance_copy 或 911quant，refresh_ranking 目标 binance_copy，pause/resume/cancel 目标已显示 job ID；202 受理，重复 ID 同参数返回已有状态，不同参数 409；默认 403 |
+| GET /api/v1/commands/{id} | queued/running/succeeded/failed/interrupted；成功表示 CLI 命令退出成功，不代表全部业务数据已验收 |
+| GET /api/v1/notifications?after=0&limit=100 | seq 正序分页，next_cursor；不隐式标记已读 |
+| POST /api/v1/notifications/{seq}/read | 幂等已读，不修改事件身份及内容 |
+| GET /api/v1/events?after=0 | SSE notification，id=seq，data=Event JSON；支持 Last-Event-ID，心跳注释；Bearer 通过 fetch header |
+| GET /api/v1/traders[/{id}[/positions、/position-history、/orders、/followers、/balance]] | 503 not_ready，items=null, decision_eligible=false；待上游正式发布 |
+| GET /api/v1/top10、/market、/market/klines、/signals、/experiments | 同上；回测创建/控制未开放，不接受模拟报告作为正式输出 |
+
+JSON 错误字段 error；503 not_ready 响应另有 status/reason。所有响应 no-store，HTTP 客户端按 status/质量而非 HTTP 200 推断数据已验收。当前 ranking publication 由 M01 提供，刷新后旧版本游标明示失效，不保留全部历史。M09 实时通知优先依赖持久记录，前端应按 seq/key 去重、区分 lifecycle/command_state/trade_alert，并单独显示首次可用与事件时间。
+
+### 本地启动（Windows PowerShell，无真实采集）
+
+在已创建的 M08 worktree 内执行：
+```powershell
+go test ./...
+go vet ./...
+go build ./...
+New-Item -ItemType Directory -Force data | Out-Null
+$env:GOTRADE_M08_TOKEN = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
+go run ./cmd/m08server -state data/m08-local.db -listen 127.0.0.1:8078
+```
+另一个终端使用同一 token（从本地安全会话传递，不提交仓库）：
+```powershell
+Invoke-RestMethod http://127.0.0.1:8078/healthz
+$h = @{ Authorization = "Bearer $env:GOTRADE_M08_TOKEN" }
+Invoke-RestMethod http://127.0.0.1:8078/api/v1/status -Headers $h
+Invoke-RestMethod http://127.0.0.1:8078/api/v1/notifications -Headers $h
+```
+本次初始无 M01 配置应显示 not_ready，消息为空不是源数据为零。真实联调须先确认 M01 最终验收、停止其他写者及运行安全，使用其独立 worktree 最新构建的 exe 和已验证 runtime 的绝对路径，传 `-m01-exe`、`-m01-runtime`；先不加 `-allow-live` 只验证后台读模型。只有显式确认共享预算和 guard 安全后才开启 live 并通过受控命令启动；不得重复接管或重建 runtime。M09 开发可用 `-web-origin http://localhost:5173`（实际端口按前端配置）；本地 token 仅用户会话。
+
+### 实际验证与剩余门槛
+
+本轮合成测试覆盖 HTTP 鉴权、查询隔离、最新榜单分页版本、原始字段隔离、无发布/失败、持久通知重复/冲突、已读与重启、拒绝未经批准信号、CLI 命令幂等和独立运行、SSE 重放、跨库拒绝。实际单机联调、Windows 本机真实运行、M01 guard/真实任务状态、M02 行情、M03/M04 公共发布、M06 实时信号及 M09 置顶提示尚未验收。VPS 另版，禁止据自动检查签收完整产品。Issue #9 保持 OPEN，M00 协调发布契约和合并。
+
+开发环境实际证据（Linux Go 1.25.0，2026-12-29）：全仓 `go test ./...` 全部包通过；最终 M08 `go test -race -count=1 ./internal/m08` 通过；`go vet -buildvcs=false ./...`、`go build -buildvcs=false ./...` 通过；`GOOS=windows GOARCH=amd64 go build -buildvcs=false -o <临时路径> ./cmd/m08server` 通过。普通 vet/build 在本执行环境因 Git VCS status exit 128 失败，以上仅禁用 VCS stamping 重新执行，未更改 go.mod 或业务代码。独立 Linux 二进制实际监听 loopback，HTTP health/auth/未配置数据 503/空消息/无客户端继续运行及 SIGTERM 退出 0 冒烟通过。Windows 编译不是 Windows 运行验收；没有连接交易所、未读取用户真实 runtime、未触发任何业务采集或真实交易。
