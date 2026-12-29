@@ -107,3 +107,10 @@ M09 使用 filled_at 与 fill_price 绘制模拟点，与来源行为分开。�
 Linux amd64 Go 1.25.5，go mod verify、go test -mod=readonly -count=1 -cover ./...、go vet、go build、暂存差异检查通过。云端外层 Git 目录影响 Go 构建，vet/build 使用 -buildvcs=false。internal/backtest 语句覆盖率 89.3%。Windows amd64 测试程序和探测程序已交叉编译，未在 Windows 实机运行。独立 Worktree 中可运行 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\m07-acceptance.ps1。
 
 样本仅用于工程测试，覆盖严格下一分钟、延迟可用、未来价格隔离、重复和修订、多空开加减平、两种金额模式、手续费/滑点/资金费、账户对账、拒绝路径、查询分页与确定性。未执行真实收益实验。正式数据、M08/M09 端到端及真实 D10 仍为 NOT_READY，Issue #8 保持开放。下一步由 M00 协调上述发布回执和验证适配器，再执行冻结输入逐笔对账。
+
+### Windows 本机工程验收 · 2026-12-29
+
+- 用户在独立 Worktree 的 feature/m07-product-1.0 分支运行 scripts/m07-acceptance.ps1，HEAD 与远端均为 ceaa60f。PowerShell 日志显示 M07 engineering checks: PASS，退出码 0。
+- 依赖校验、全仓测试、vet、build、git diff --check 和状态探测均通过。internal/backtest 耗时 5.662 秒，语句覆盖率 89.3%。cmd/m07audit 的 go test 覆盖率为 0.0%，脚本另行通过 go run 实际执行该入口。
+- 空 Service 查询返回 upstream_not_ready、total=0、data=null，符合预期。该探测未连接上游，脚本的 NOT_READY 为固定提示，不能证明已检查真实数据。未启动网络采集、业务库写入、实时通知或真实下单。
+- Linux 和 Windows 工程验收均通过。真实 D10 及 M08/M09 联调仍待验收，Issue #8 保持开放。后续以正式验证适配器和冻结输入完成逐笔对账，无需为本次文档更新重跑脚本。
