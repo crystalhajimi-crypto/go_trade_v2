@@ -74,3 +74,54 @@
 - 研究与真实验收：以真实、已验收的交易员/行情/事件样本逐项核对来源、时间、方向、机会、拒绝理由及证据；包括延迟、退榜、缺失、反向和冲突案例，未解释关键差异不放行。跟单基准按可见时间而非原成交价，防幸存者偏差；策略效果由M07统一费用/滑点/风险及样本外实验评价，不把历史拟合或候选规则当盈利证明。
 - 自动验收：独立固定样本、表驱动测试、未来数据注入、过期边界、重复/乱序、策略隔离、确定性重放、外部故障及资源测试；运行 go test ./...、go vet ./...、go build ./...、git diff --check，记录实际结果。当前未执行。
 - 退出：D10本模块信号/策略数据契约与真实证据验收通过，M07接收契约经协调确认；M07完整回测/模拟另行验收。更新本模块文档及Issue #7，公共进度和契约变更由M00协调；任何真实交易仍禁用。
+
+## 2026-12-29 · 产品 1.0 路线 A 一次集中交付（Issue #7）
+
+按用户确认的 [M00 产品路线](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/8eb14a1/docs/00_roadmap.md) 和 [M03 跨模块交接](https://github.com/crystalhajimi-crypto/go_trade_v2/blob/e1465f2/docs/03_top10_handoff.md)，本轮仅交付 A 直接跟随（首次实际可用即产生意图，无额外择时）、去重、质量/时效检查、持久恢复与 M07/M08 消费边界。旧 V6.1–V6.8 是远期功能规划，**不是八次交付或八次手动验收**。优化跟单、群体信号、独立因子策略、AI、Webhook、实盘均不纳入 1.0，M05 高级因子不阻塞此轮。
+
+- 基线 main 3415e687（M00/M01 已合入部分能力），分支 feature/m06-product-1.0。M03 最新 a8038019，M04 d6f3d3c，M08 4e428c6d 各自独立分支；本分支从 main 派生，不合并或改写未验收的其他模块。公共字段协调归 M00。
+- M03 spot-2 真实控制台证据：48,200 条订单明确单位 0，DATA_REVIEW_REQUIRED / DecisionEligible=false，首次实际可用时间需要独立回执。M04 Windows 运行通过但两日候选 1/0，RealAcceptance=false / DecisionEligible=false。M08 PublishTrade 仍无授权 M06 输入。因此 **实现候选与自动检查不等于 D10 真实验收；真实信号/Top10/历史可执行决策目前 NOT_READY**。不扫描私有研究报告、不把 observed_at 填作 available_at、不补单位、不自动授权。
+- 新增 internal/signal，纯决策与 SQLite 日志分离，复用 M00 精确 Decimal、品种/来源标识、Clock 与 storage；不引入新依赖，不改公共包或业务库，不接交易所，不加实盘路径。
+
+### 输入输出（本模块实现的窄端口，待 M00 协调冻结）
+
+| 端口 | 语义 |
+|---|---|
+| Event | 来源+交易员+稳定 event_id、record_id（不可变修订）、品种四要素、已确认 long/short、open/add/reduce/close、明确数量单位、前后非负仓位量、原价（可 null）、事件/首次观测/实际可用时间、质量、永久资格、当前授权、公开发布/回执/证据 ID、决策许可、live/撤销 |
+| Watch | 同一来源身份，当前有效选择发布 ID、实际可用/失效时间、top10/manual、selected 和 decision_eligible。上游必须解析有效版本及移出名单；不能回找旧有利名单，不能把手动关注变成采集授权 |
+| LiveFeed.ReadPage / Journal.PumpLive | 在可信进程内适配器下读取同一 stream 的连续序号（每页最多 100），Ready=false 返回 not_ready；Ready=true 空页仅为当前无新事件。无正式适配器时不能启动生产输入；本模块不注册 HTTP、私有 JSON 导入或任意批准入口 |
+| Decide / Journal.Apply | 相同逻辑用于两种模式。Live 使用注入时钟的实际处理时刻；Replay 对每个可用时刻精确推进时钟，不用区间终点或原交易时间。不符合质量、选人、时间、动作或数量条件记录原因；未来输入整批拒绝且不推进水位 |
+| Signal / Intent | 八种动作 open/add/reduce/close × long/short，原价与源数量只是证据；信号包含观察、可用、发出、失效 UTC 及三个延迟毫秒值；意图不包含模拟或真实成交价、目标下单量，不执行交易。simulation_only=true，记录 mode/source action 以及严格下一分钟开盘时间提示 |
+| Journal.Read / CurrentAlert | 有界按序读决策历史（含拒绝、重复、过期、失效）；CurrentAlert 仅对未撤销、未过期的 live 已接受信号生成 M08 当前 TradeSignal 字段。M08 负责持久通知和重连，M07 负责按历史时钟模拟，禁止直接调用真实执行 |
+
+Event 的 before/after 是该明确方向的非负数量，必须与动作及 Quantity 精确相符；禁止从 BUY/SELL 或 BOTH 自行猜开平。单向反手只有上游独立确定两个方向腿、独立且稳定的身份/证据时才接入，否则不决策。原始成交价格未知时保持 null，不影响方向证据已通过的 Route A；已知价格要求正数及明确价格单位。缺数量/单位或状态冲突则拒绝。入选发布在事件实际可用时间前已生效并在处理时仍有效；名单更新本身不是交易。退榜后已有模拟仓位的退出和安全策略须由 M00/M07 明确，不在 M06 自动平仓。
+
+### 持久化、时效和恢复
+
+- Create 只新建独立 M06 V2 SQLite 路径；Open 核对独立标识、版本、stream、run_id、mode 和显式 TTL（1–86400 秒；无硬编码生产默认值），禁止将研究库/运行库/其他状态库当 M06 状态。live 与每个 replay 实验使用不同路径，不共用状态。禁止备份回退后直接连生产通知，须先核对水位及下游收据。
+- TTL 从真实 available_at 起计，并截断到名单失效时间；到期边界包含拒绝。消息可能因系统延迟失效，不承诺来源事件实时发现或原价可成交。晚到且尚有效的已批准事件以实际发出时刻提交意图，绝不反填。首次可见/实际可用未知则拒绝；无前端或行情依赖。
+- 同库事务将输入摘要、连续游标、身份/修订映射、决策保存。每页最多100条，每条 JSON 64KiB；同序号同摘要重试幂等、不同摘要报冲突；序号跳跃/回退时钟/未来输入回滚整个新页。重启读取上次提交 Cursor，跨库不假设原子性。稳定事件重复只记录 duplicate；可信修订或同物理记录不同逻辑 ID 隔离，原意图只保留历史，输出 invalidates IDs，未发送提醒不再发送。撤销或修订须由上游作为可信、有真实可用时间的撤销回执发布（不是将未验收报告设为 Revoked）。M06 不主动造补单、不改旧记录；已发送通知的纠正事件及已模拟仓位的风险处理由 M08/M07 消费失效记录协调。不得把重新计算出的旧事件变成新的逻辑 ID。
+- 读取决策按 seq 翻页；M08 应从 CurrentAlert 获取 live 输出，按稳定 ID 交现有 PublishTrade 幂等落库后再推进自己的消费游标，禁止把 Replay 结果推送为 live。若读取后收到修订，仍须后续消费 invalidation；跨库不提供 exactly-once 传输保证。M08 既有 TradeSignal 未包含源价格/数量/仓位等全部 M06 字段，扩展查询和撤销提示须由 M00/M08 协调。证据 ID 应为授权后的不透明引用，网页不得直接暴露私有来源记录。
+- M07 使用实际提交时刻后的首个符合条件行情模拟成交；只有分钟 K 线时 NextMinute 是 strictly next UTC minute（10:05:00 或 10:05:59 均为 10:06:00），非实际成交保证。缺口单列，不用原交易员价格或当前分钟收盘价。固定金额/权益比例、费用、滑点、资金费、风险、账本和收益验证归 M07。
+- 决策证据、幂等收据按事件积累；分页和内存有界，当前未制定长期磁盘归档/保留策略。需运维监测并按 M00 决策制定一致性备份/归档，不能静默删除证据或凭空重置游标。
+
+### 一次验收（Windows PowerShell）
+
+```powershell
+Set-Location D:\Projects\go_trade_v2
+git fetch origin
+if ($LASTEXITCODE -ne 0) { throw "Git fetch failed" }
+git worktree add --track -b feature/m06-product-1.0 D:\Projects\go_trade_v2_m06 origin/feature/m06-product-1.0
+if ($LASTEXITCODE -ne 0) { throw "Worktree setup failed" }
+Set-Location D:\Projects\go_trade_v2_m06
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\m06-acceptance.ps1
+$LASTEXITCODE
+```
+
+已存在独立 worktree 时仅进入该路径并 git pull --ff-only，不重复创建。脚本不接网络采集、不打开用户业务库、不发提醒或真实订单；测试在临时独立库完成。最后的 NOT_READY 是真实数据依赖状态，不代表自动检查失败。真实 D10 验收必须取得 M03 正式行为可用时间/单位/证据回执和 M04 正式选人许可（或独立经确认手动列表及有效资格），M00 确认契约后，使用真实、脱敏统计及逐样本核对。M08/M07 联调与 M09 弹窗另行验收，不要求重复跑 M03 冻结库。
+
+### 本次实际工程验收结果（2026-12-29）
+
+- Linux / Go 1.25.0，离线使用已缓存依赖，go mod verify：PASS；go test -mod=readonly -count=1 -cover ./...：9 个包全部 PASS；internal/signal 语句覆盖率 81.5%。
+- go vet -mod=readonly ./...、go build -mod=readonly ./...、gofmt 检查、git diff --cached --check：均 PASS。测试覆盖八动作、质量和历史时间门禁、缺失值、时效、重复/冲突、撤销、重启、事务回滚、live/replay 隔离、M08 字段和有界分页。
+- Windows 本机脚本尚未运行；并发 race 专项、长期运行、真实输入适配、真实 D10 验收和 M07/M08 端到端均未验证。M06 1.0 核心工程交付候选可供评审，不标记最终完成；真实数据状态仍 NOT_READY。不关闭 Issue #7。
