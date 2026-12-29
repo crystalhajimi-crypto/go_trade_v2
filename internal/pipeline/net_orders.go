@@ -109,6 +109,7 @@ func (s *PositionStudy) netSeries(k positionKey, groups map[positionKey]*positio
 		match := estimateWindow(h, segment, &p, false)
 		s.Counts["net_check_"+match.Status]++
 		if match.Status == "closing_not_covered" {
+			s.gapMath("net_", h.side, segment, p)
 			s.Counts["net_close_gap_"+match.BalanceCheck]++
 		} else if match.BalanceCheck != "" {
 			s.Counts["net_balance_"+match.BalanceCheck]++

@@ -374,3 +374,31 @@ stale_history 比较仓位 updateTime 和 closed，前者缺失、无法解析�
 单向末仓复算 174 组，反手 2 次。跟单完整批次 2，日筛选复算 2 天。M04 可继续离线统计与测试，保留来源、样本范围和未知原因，不发布正式 Top10。无需重跑相同冻结输入。
 
 后续对照原始证据与派生样本核实数量、合约乘数和交易员盈亏币种，核对仓位更新时间、可靠期初及订单覆盖。此前双库重算和恢复证据沿用。首次观察时间不能代替决策可用时间，真实回执与前缀一致性仍待验证。未取得本地原始明细，未签收 M03 产品 1.0。
+
+### 2026-12-29 · evidence-1 原始证据与决策时间联合核查（#4）
+
+本节更新 M03 私有核查和回执格式，不修改 M00 公共契约、M01/M02 库或下游实现。既有 research.db 仍为回顾研究发布。此命令不依赖旧 full-review JSON，不重新建库，不联网，不补造交易或时间。以下示例使用同一批次的两个独立冻结输入，禁止换为活动库。
+
+```powershell
+Set-Location D:\Projects\go_trade_v2_m03
+$src = "D:\Projects\go_trade_v2\data"
+$db = ".\audit-output\m03-v33-EF7DB70C6CE06926A986\research.db"
+go run ./cmd/m03audit evidence-review -out $db -archive "$src\m01-business-compact-20261215.db" -runtime "$src\m01-D-backup-20261217-223434.db"
+$LASTEXITCODE
+```
+
+#### 输出与验收边界
+
+- 先校验研究库摘要、输入指纹及来源。按指针重读映射的 order、position、event、history、detail、trader。核对原文哈希、路径、运行观察时间、来源字段、重建的记录标识及标准化 JSON。每万条报告进度，并有每分钟 UTC / 北京时间心跳。Raw 分来源统计映射次数，unique_records 按标准记录去重。排除未映射记录、榜单和跟单者，不能代表交易所历史完整。复用已有标准化实现，不能单独证明字段业务含义。
+- Economics 按标准记录去重。区分来源明示币种、未解析、缺失、其他字段佐证或矛盾。仅单列 USDT、USDC、BTC、ETH，其余保留未解析；U、报价币、手续费和跟单者币种不代替交易员盈亏币种。仅当合约数量、乘数、乘数单位和基础资产数量共同支持时才报告 conversion_source_match。contractSize 和 contractMultiplier 不一致时隔离，面值以报价资产计的合约不套用此换算。缺失不取乘数 1。
+- Positions 分开累计 gap_clock_* 和 gap_math_*，两组各自覆盖全部双向平仓缺口，net_ 前缀单列单向窗口。旧样本 710 和 268 分别为对照基数，没有硬编码到验收逻辑。数量路径从假设零仓开始，独立核对峰值、累计平仓、余量，即使历史更新时间未知也执行。raw_match 仅为原值一致，unit_match 仍受时间与覆盖约束，均不自动确立真实期初。保留末仓未知、锚点冲突、雷达冲突和未匹配窗口。
+- Timing 按证据链接区分观察缺失与时间异常。Coverage 列出冻结库已知缺口及水位。回顾库缺口没有当时可见的完整变更时间线，不能将事后状态反向套用到回放。无独立回执时 missing_receipt_file=1，PrefixChecked=false。Complete=true 只表示本次检查完成。工具不返回交易授权，不得将报告直接传给 M06 或 M07。
+
+#### 可选独立回执与回放
+
+有经核实的实际发布回执时，追加 `-receipts <私有JSONL> -as-of <RFC3339截止时刻>`。原 Receipt 字段保留，以下字段要求同时适用于 accept、replay 和 evidence-review。旧回执缺证时只能查看排除原因，不自动升级。Go 结构见 internal/pipeline/replay.go、evidence.go、terms.go。
+
+1. coverage 绑定连续采集区间，含 batch、proof、sequence、from、through、known_at、complete。只有完整且已知的覆盖才可用。首条从 1 开始，另需 anchor_proof、明确 before 和早于事件的 baseline_at。后续须同批、序号连续、前驱记录一致、覆盖接续、下单时间严格晚于前一订单更新。中断后用新证据重新建立基线，不从残缺订单倒推决策期初。
+2. Binance 订单另需 terms，含 record_id、proof、symbol、market、contract_type、base、quote、quantity_unit、base_per_unit、pnl_currency、valid_from、valid_until、known_at。规格须覆盖从下单到更新的全过程，生效区间左闭右开，证据最迟在处理时已知。支持基础资产数量或明确以基础资产为乘数单位的 CONTRACT。非交易员盈亏证明不得填入 pnl_currency。前后数量保持原单位。金额及币种不作为回放盈利结论。
+3. observed_at 采用运行库该版本最早映射观察。仍检查指定观察回执、处理、资格、available_at 及截止时刻。实际可用时间只接受独立回执，不用订单时间、首次发现、脚本启动、本机时区或当前时刻代填。雷达保留前后数量核对报告差值。重复回执去重，修订使旧链失效，不重写此前动作。对多个不同可用时刻分别执行全量和截断前缀比较。仅有一个时刻不能通过前缀核查。
+4. proof 为需独立复核的证据引用，程序不能认证签发方真实性。M01 需提供原始分页区间、增量缺口及真实发布观察，合约规格需要有版本与生效时刻的可信来源。M00 协调实际发布与授权契约。未确认前 M04 仅使用已核实的离线范围，M06/M07 不使用私有回顾结果。真实库执行、原始口径复核、决策时点回放分别验收。

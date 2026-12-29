@@ -320,7 +320,11 @@ func (s *PositionStudy) appendSeries(k positionKey, g *positionSeries) {
 			}
 			end++
 		}
-		add(estimateWindow(k, g.orders[from:end], &p, conflict))
+		w := estimateWindow(k, g.orders[from:end], &p, conflict)
+		if w.Status == "closing_not_covered" {
+			s.gapMath("", k.side, g.orders[from:end], p)
+		}
+		add(w)
 		start = end
 	}
 	if start < len(g.orders) {

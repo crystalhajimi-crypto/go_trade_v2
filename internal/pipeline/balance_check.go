@@ -17,6 +17,15 @@ func balanceResult(side string, rows []Record, p Record) string {
 	if instant(p.SourceTime).Before(instant(last.SourceTime)) {
 		return "stale"
 	}
+	return balanceMath(side, rows, p)
+}
+
+// Mathematical consistency is independent of time coverage. Never use this
+// alone to establish an anchor or authorize a decision.
+func balanceMath(side string, rows []Record, p Record) string {
+	if len(rows) == 0 || (side != "LONG" && side != "SHORT") {
+		return "invalid"
+	}
 	unit := rows[0].Amounts["quantity"].Unit
 	for _, f := range []string{"max_qty", "closed_qty"} {
 		if !qty(p, f).Known() {

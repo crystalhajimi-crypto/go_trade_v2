@@ -56,6 +56,8 @@ func receiptsFor(t *testing.T, o Options) []Receipt {
 		x.ProcessedAt = at.Add(time.Millisecond)
 		x.QualifiedAt = at.Add(-time.Hour)
 		x.BaselineAt = at.Add(-time.Minute)
+		x.Terms = &OrderTerms{RecordID: x.RecordID, Proof: "fixture terms", Symbol: "BTCUSDT", Market: "UM", Contract: "PERPETUAL", Base: "BTC", Quote: "USDT", Unit: "BTC", BasePerUnit: number(1), ValidFrom: at.Add(-time.Hour), ValidUntil: at.Add(time.Hour), KnownAt: at}
+		x.Coverage = &ChainProof{Batch: "fixture", Proof: "synthetic coverage", AnchorProof: "synthetic snapshot", From: at.Add(-time.Minute), Through: at, KnownAt: at, Sequence: int64(len(out) + 1), Complete: true}
 		if len(out) == 0 {
 			x.Before = mustDecimal(t, "3")
 		} else {
@@ -199,7 +201,7 @@ func completeSample(t *testing.T, dir string) Options {
 	execTest(t, tx, "INSERT INTO m01_member(source,source_id,stable_id,qualification,proof_ref) VALUES('911quant','1',?,'historical_verified','fixture')", stable("911quant", "1"))
 	for _, p := range []struct{ source, id, endpoint, kind, logical, path, raw string }{
 		{"binance_copy", "T", "positions", "position", "p", "/data/list/0", `{"positionId":"p","symbol":"BTCUSDT","side":"LONG","opened":1699999999000,"closed":1700000000000,"closingPnl":"-1.004","pnlCurrency":"USDT"}`},
-		{"911quant", "1", "events", "event", "n:2", "/0", `{"id":2,"traderId":1,"symbol":"BTCUSDT","venue":"binance","market":"UM","contractType":"PERPETUAL","side":"SHORT","sourceTime":"2023-11-14T22:13:20Z","complete":true,"baselineReady":true,"quantityUnit":"BTC","beforeQuantity":"0","afterQuantity":"1","action":"open"}`},
+		{"911quant", "1", "events", "event", "n:2", "/0", `{"id":2,"traderId":1,"symbol":"BTCUSDT","venue":"binance","market":"UM","contractType":"PERPETUAL","side":"SHORT","sourceTime":"2023-11-14T22:13:20Z","complete":true,"baselineReady":true,"quantityUnit":"BTC","beforeQuantity":"0","afterQuantity":"1","quantity":"1","action":"open"}`},
 	} {
 		v, e := decode([]byte(p.raw))
 		if e != nil {

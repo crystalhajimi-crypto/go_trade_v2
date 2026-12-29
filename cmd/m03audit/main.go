@@ -15,7 +15,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: m03audit spot-check|full-review|position-review|estimate|position-fields|preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
+		return fmt.Errorf("usage: m03audit evidence-review|spot-check|full-review|position-review|estimate|position-fields|preflight|build|audit|inspect|accept|replay|activate|rollback -archive <snapshot> -runtime <snapshot> -out <new publication.db>")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	previous := fs.String("previous", "", "optional earlier v3 full-review JSON for spot-check")
@@ -118,6 +118,18 @@ func run(args []string) error {
 		return json.NewEncoder(os.Stdout).Encode(study.Counts)
 	case "position-fields":
 		report, err = pipeline.ProbePositionFields(ctx, opt)
+	case "evidence-review":
+		if *archive == "" || *runtime == "" || *resume || *existing || *base != "" || *cat != "" || (*receipts == "") != (*asOf == "") {
+			return fmt.Errorf("evidence-review requires -archive -runtime -out and optionally both -receipts and -as-of")
+		}
+		var cut time.Time
+		if *asOf != "" {
+			cut, err = time.Parse(time.RFC3339Nano, *asOf)
+			if err != nil {
+				return err
+			}
+		}
+		report, err = pipeline.EvidenceReview(ctx, opt, *receipts, cut)
 	case "preflight":
 		report, err = pipeline.Preflight(ctx, opt)
 	case "accept":

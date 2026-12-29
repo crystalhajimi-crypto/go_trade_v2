@@ -19,6 +19,7 @@ import (
 // evidence. The issuer must attest original publication, identity, unit, anchor
 // and predecessor. M01's observed_ms alone cannot supply these fields.
 type Receipt struct {
+	Terms       *OrderTerms    `json:"terms,omitempty"`
 	RecordID    string         `json:"record_id"`
 	Request     string         `json:"request"`
 	Path        string         `json:"path"`
@@ -30,8 +31,10 @@ type Receipt struct {
 	BaselineAt  time.Time      `json:"baseline_at"`
 	Before      domain.Decimal `json:"before"`
 	Previous    string         `json:"previous_record_id"`
+	Coverage    *ChainProof    `json:"coverage,omitempty"`
 }
 type Action struct {
+	Terms      *OrderTerms            `json:"terms,omitempty"`
 	ID         string                 `json:"event_key"`
 	RecordID   string                 `json:"record_id"`
 	Trader     domain.SourceTraderKey `json:"trader"`
@@ -53,6 +56,7 @@ type candidate struct {
 	record      Record
 	stream, key string
 	observed    time.Time
+	reason      string
 }
 
 func readReceipts(path string) ([]Receipt, string, error) {
@@ -137,17 +141,19 @@ func replay(ctx context.Context, path string, receipts []Receipt, asOf time.Time
 		if x.AvailableAt.After(asOf) {
 			continue
 		}
-		if x.AvailableAt.IsZero() || x.Proof == "" || x.EventID == "" || x.ProcessedAt.IsZero() || x.QualifiedAt.IsZero() || x.BaselineAt.IsZero() {
+		if x.AvailableAt.IsZero() {
 			result.Excluded["unknown_evidence"]++
 			continue
 		}
 		var raw []byte
-		var observed, stream, proof string
+		var observed, first, stream, proof string
 		var qualified *int64
-		err = db.QueryRowContext(ctx, `SELECT r.normalized,e.observed,m.stream,i.qualified_ms,i.proof_ref FROM evidence e
+		err = db.QueryRowContext(ctx, `SELECT r.normalized,e.observed,m.stream,i.qualified_ms,i.proof_ref,
+ (SELECT min(rtrim(f.observed,'Z'))||'Z' FROM evidence f WHERE f.record_id=r.id AND f.origin='runtime' AND f.status='mapped')
+ FROM evidence e
  JOIN record r ON r.id=e.record_id JOIN movement m ON m.record_id=r.id
  JOIN identity i ON i.origin=e.origin AND i.source=e.source AND i.source_id=e.source_id
- WHERE e.origin='runtime' AND e.pointer=? AND e.path=? AND r.id=? AND i.qualification='historical_verified'`, x.Request, x.Path, x.RecordID).Scan(&raw, &observed, &stream, &qualified, &proof)
+ WHERE e.origin='runtime' AND e.pointer=? AND e.path=? AND r.id=? AND i.qualification='historical_verified'`, x.Request, x.Path, x.RecordID).Scan(&raw, &observed, &stream, &qualified, &proof, &first)
 		if err != nil {
 			return result, fmt.Errorf("receipt lacks traceable qualified runtime record: %w", err)
 		}
@@ -155,26 +161,40 @@ func replay(ctx context.Context, path string, receipts []Receipt, asOf time.Time
 		if err = json.Unmarshal(raw, &r); err != nil {
 			return result, err
 		}
+		reason := ""
+		if strings.TrimSpace(x.Proof) == "" || strings.TrimSpace(x.EventID) == "" || x.ProcessedAt.IsZero() || x.QualifiedAt.IsZero() || x.BaselineAt.IsZero() {
+			reason = "unknown_evidence"
+		}
 		at, e := time.Parse(time.RFC3339Nano, observed)
+		firstAt, firstErr := time.Parse(time.RFC3339Nano, first)
 		event, known := r.EventTime.Time()
-		if e != nil || !known || event.After(at) || at.After(x.ProcessedAt) || x.QualifiedAt.After(at) || x.BaselineAt.After(event) || x.ProcessedAt.After(x.AvailableAt) || x.QualifiedAt.After(x.ProcessedAt) || x.BaselineAt.After(x.ProcessedAt) || proof == "" || qualified != nil && time.UnixMilli(*qualified).After(x.QualifiedAt) {
-			result.Excluded["time_conflict"]++
-			continue
+		if e != nil || firstErr != nil || firstAt.After(at) || !known || event.After(firstAt) || at.After(x.ProcessedAt) || x.QualifiedAt.After(at) || x.BaselineAt.After(event) || x.ProcessedAt.After(x.AvailableAt) || x.QualifiedAt.After(x.ProcessedAt) || x.BaselineAt.After(x.ProcessedAt) || proof == "" || qualified != nil && time.UnixMilli(*qualified).After(x.QualifiedAt) {
+			if reason == "" {
+				reason = "time_conflict"
+			}
 		}
 		id := key(string(r.Trader.Source), r.Trader.ExternalID, r.Kind, x.EventID)
 		if r.Kind == "event" {
 			id = r.EventKey
 		}
-		k := key(x.RecordID, x.Request, x.Path, x.AvailableAt.UTC().Format(time.RFC3339Nano), id, x.Previous, x.Before.String(), x.Proof)
+		encoded, err := json.Marshal(x)
+		if err != nil {
+			return result, err
+		}
+		k := digest(encoded)
 		if seen[k] {
 			result.Excluded["duplicate"]++
 			continue
 		}
 		seen[k] = true
-		r.Amounts = map[string]Value{"quantity": r.Amounts["quantity"]}
+		// Radar needs the original before/after pair to check its reported delta.
+		if r.Kind == "order" {
+			r.Amounts = map[string]Value{"quantity": r.Amounts["quantity"], "reported_pnl": r.Amounts["reported_pnl"]}
+		}
+		// Bind invalidations to the original stream even when a spec changes.
 		r.Flags = nil
 		r.Issues = nil
-		items = append(items, candidate{x, r, stream, id, at})
+		items = append(items, candidate{x, r, stream, id, firstAt, reason})
 	}
 	sort.Slice(items, func(i, j int) bool {
 		a, b := items[i], items[j]
@@ -187,9 +207,13 @@ func replay(ctx context.Context, path string, receipts []Receipt, asOf time.Time
 		return a.record.ID < b.record.ID
 	})
 	type state struct {
-		last, unit       string
-		after            domain.Decimal
-		event, available time.Time
+		termsKey   string
+		last, unit string
+		after      domain.Decimal
+		available  time.Time
+		end        time.Time
+		seq        int64
+		batch      string
 	}
 	states := map[string]state{}
 	used := map[string]string{}
@@ -215,10 +239,18 @@ func replay(ctx context.Context, path string, receipts []Receipt, asOf time.Time
 				delete(states, c.stream)
 				invalid[c.stream] = x.AvailableAt
 			}
+			if old, ok := versions[c.key]; ok && old != c.stream {
+				delete(states, old)
+				invalid[old] = x.AvailableAt
+			}
 			if streams[c.stream] > 1 || ids[c.key] > 1 || records[r.ID] > 1 {
 				used[r.ID] = c.key
 				versions[c.key] = c.stream
 				block("ambiguous_timestamp")
+				continue
+			}
+			if c.reason != "" {
+				block(c.reason)
 				continue
 			}
 			if old, ok := used[r.ID]; ok {
@@ -237,6 +269,19 @@ func replay(ctx context.Context, path string, receipts []Receipt, asOf time.Time
 				continue
 			}
 			versions[c.key] = c.stream
+			termsKey := ""
+			if r.Kind == "order" {
+				var reason string
+				r, reason = x.Terms.apply(r, x.ProcessedAt)
+				if reason != "" {
+					block(reason)
+					continue
+				}
+				termsKey = key(r.Base, r.Quote, r.Market, r.ContractType, x.Terms.BasePerUnit.String())
+			} else if x.Terms != nil {
+				block("unexpected_terms")
+				continue
+			}
 			instrument := domain.InstrumentKey{Venue: r.Venue, Market: r.Market, ContractType: r.ContractType, Symbol: r.Symbol}
 			unit := r.Amounts["quantity"].Unit
 			if c.key == "" || quantityEvidence(r) != "explicit" || !r.PositionSide.Valid() || instrument.Validate() != nil {
@@ -244,15 +289,27 @@ func replay(ctx context.Context, path string, receipts []Receipt, asOf time.Time
 				continue
 			}
 			event, _ := r.EventTime.Time()
+			end := event
+			if r.Kind == "order" {
+				end = instant(r.SourceTime)
+				if end.Before(event) || end.After(c.observed) {
+					block("order_update_time")
+					continue
+				}
+			}
+			if problem := checkChain(x, event, end); problem != "" {
+				block(problem)
+				continue
+			}
 			before := x.Before
 			if x.Previous != "" {
 				st, ok := states[c.stream]
-				if !ok || st.unit != unit || st.last != x.Previous || !event.After(st.event) || !x.AvailableAt.After(st.available) || st.available.After(x.ProcessedAt) || before.Known() && before != st.after {
+				if !ok || st.termsKey != termsKey || st.unit != unit || st.last != x.Previous || !event.After(st.end) || st.batch != x.Coverage.Batch || st.seq+1 != x.Coverage.Sequence || x.Coverage.From.After(st.end) || !x.AvailableAt.After(st.available) || st.available.After(x.ProcessedAt) || before.Known() && before != st.after {
 					block("discontinuity")
 					continue
 				}
 				before = st.after
-			} else if previous, ok := states[c.stream]; ok && (!event.After(previous.event) || !x.BaselineAt.After(previous.event)) {
+			} else if previous, ok := states[c.stream]; ok && (!event.After(previous.end) || !x.BaselineAt.After(previous.end)) {
 				block("stale_anchor")
 				continue
 			} else if !before.Known() || !x.BaselineAt.After(invalid[c.stream]) {
@@ -285,8 +342,8 @@ func replay(ctx context.Context, path string, receipts []Receipt, asOf time.Time
 				block("unknown_behavior")
 				continue
 			}
-			states[c.stream] = state{r.ID, unit, b.After, event, x.AvailableAt}
-			result.Actions = append(result.Actions, Action{c.key, r.ID, r.Trader, instrument, r.PositionSide, unit, r.EventTime, c.observed.UTC(), x.AvailableAt.UTC(), b, x.Proof})
+			states[c.stream] = state{termsKey: termsKey, last: r.ID, unit: unit, after: b.After, available: x.AvailableAt, end: end, seq: x.Coverage.Sequence, batch: x.Coverage.Batch}
+			result.Actions = append(result.Actions, Action{x.Terms, c.key, r.ID, r.Trader, instrument, r.PositionSide, unit, r.EventTime, c.observed.UTC(), x.AvailableAt.UTC(), b, x.Proof})
 		}
 		i = j
 	}
