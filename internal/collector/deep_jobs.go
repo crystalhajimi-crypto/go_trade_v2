@@ -210,7 +210,7 @@ func (s *Store) claimDeep(ctx context.Context, source string) (lease, DeepJob, e
 		if busy {
 			return nil
 		}
-		rows, err := tx.QueryContext(ctx, deepSelect+" WHERE source=? AND state='pending' AND due_ms<=? ORDER BY priority,CASE WHEN used>0 THEN 0 ELSE 1 END,due_ms,created_ms,id LIMIT 256", source, now)
+		rows, err := tx.QueryContext(ctx, deepSelect+" WHERE source=? AND state='pending' AND due_ms<=? ORDER BY priority,CASE WHEN endpoint='traders' AND source='911quant' THEN 0 ELSE 1 END,CASE WHEN used>0 THEN 0 ELSE 1 END,due_ms,created_ms,id LIMIT 256", source, now)
 		if err != nil {
 			return err
 		}
@@ -243,7 +243,7 @@ func (s *Store) claimDeep(ctx context.Context, source string) (lease, DeepJob, e
 			}
 			p := deepPriority(j.Source, j.SourceID, j.Endpoint, j.Mode, a.Activity)
 			candidates[i].Priority = p
-			if best < 0 || p < candidates[best].Priority {
+			if best < 0 || p < candidates[best].Priority || (p == candidates[best].Priority && source == Radar && j.Endpoint == "traders" && candidates[best].Endpoint != "traders") {
 				best = i
 			}
 		}

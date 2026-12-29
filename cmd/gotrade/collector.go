@@ -18,6 +18,8 @@ const m01Help = `m01 init <new-runtime-db> <verified-compact-db> --verified [--o
 m01 inspect-guard <old-project-root>
 m01 takeover <runtime-db> <old-project-root> --old-stopped
 m01 status <runtime-db>
+m01 audit <runtime-db> [verified-compact-db]
+m01 compare <runtime-db> <snapshot-db>
 m01 schedule <runtime-db> <interval e.g. 24h>
 m01 schedule-tick <runtime-db> --live
 m01 ranking <runtime-db> <batch-id> --live
@@ -65,6 +67,22 @@ func runM01(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func m01Command(ctx context.Context, args []string, stderr io.Writer) (any, error) {
 	clock := domain.RealClock{}
+	if len(args) > 0 && args[0] == "audit" {
+		if len(args) < 2 || len(args) > 3 {
+			return nil, fmt.Errorf("runtime and optional compact database required")
+		}
+		var compact string
+		if len(args) == 3 {
+			compact = args[2]
+		}
+		return collector.AuditRuntime(ctx, args[1], compact, clock)
+	}
+	if len(args) > 0 && args[0] == "compare" {
+		if len(args) != 3 {
+			return nil, fmt.Errorf("runtime and snapshot database required")
+		}
+		return collector.CompareRuntime(ctx, args[1], args[2], clock)
+	}
 	if len(args) == 3 && args[0] == "inspect-guard" {
 		return collector.InspectSourceGuard(args[1], args[2], clock.Now().UnixMilli())
 	}

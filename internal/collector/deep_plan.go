@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
+	"runtime"
 	"sort"
 	"time"
 )
@@ -15,6 +17,8 @@ type PlanResult struct {
 	Created                                     []DeepJob
 	SkippedActive, SkippedNotDue, SkippedDenied int
 	RepairCreated                               int
+	ActiveBefore                                int
+	QueueFull                                   bool
 }
 
 type workCandidate struct {
@@ -53,6 +57,10 @@ func cadence(source, endpoint, activity string) time.Duration {
 // durable jobs from current authorization and endpoint-specific cadence,
 // not from old favorites or unverified identities. No backlog catch-up burst.
 func (s *Store) PlanDeep(ctx context.Context, source string, limit, budget int) (PlanResult, error) {
+	return s.planDeep(ctx, source, limit, budget, false)
+}
+
+func (s *Store) planDeep(ctx context.Context, source string, limit, budget int, automatic bool) (PlanResult, error) {
 	out := PlanResult{Source: source}
 	if (source != Binance && source != Radar) || limit < 1 || limit > 100 || budget < 1 || budget > 100 {
 		return out, fmt.Errorf("plan limit/budget must be 1..100")
@@ -214,6 +222,9 @@ func (s *Store) PlanDeep(ctx context.Context, source string, limit, budget int) 
 			if a.priority != b.priority {
 				return a.priority < b.priority
 			}
+			if source == Radar && (a.endpoint == "traders") != (b.endpoint == "traders") {
+				return a.endpoint == "traders"
+			}
 			if a.due != b.due {
 				return a.due < b.due
 			}
@@ -227,7 +238,18 @@ func (s *Store) PlanDeep(ctx context.Context, source string, limit, budget int) 
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM m01_deep_job WHERE source=? AND state IN ('pending','running','paused')", source).Scan(&active); err != nil {
 			return err
 		}
-		limit = min(limit, max(0, 1000-active))
+		out.ActiveBefore = active
+		capacity := 1000
+		if automatic {
+			capacity = limit
+		}
+		limit = min(limit, max(0, capacity-active))
+		out.QueueFull = limit == 0
+		// A stale radar list can suspend all queued detail jobs. Reserve one
+		// discovery slot so the full automatic queue cannot deadlock itself.
+		if automatic && source == Radar && limit == 0 && active < 1000 && len(due) > 0 && due[0].endpoint == "traders" {
+			limit = 1
+		}
 		for _, c := range due[:min(limit, len(due))] {
 			id, err := randomID()
 			if err != nil {
@@ -462,7 +484,7 @@ func (s *Store) Dispatch(ctx context.Context, source string, limit, budget int, 
 			}
 		}
 	}
-	plan, err := s.PlanDeep(ctx, source, limit, budget)
+	plan, err := s.planDeep(ctx, source, limit, budget, true)
 	out.Plan = &plan
 	if err != nil {
 		return out, err
@@ -474,10 +496,95 @@ func (s *Store) Dispatch(ctx context.Context, source string, limit, budget int, 
 }
 
 type WorkerResult struct {
-	Source                string
-	Ticks                 int
-	LastReason            string
-	StartedMS, FinishedMS int64
+	Source                         string
+	Ticks                          int
+	LastReason                     string
+	StartedMS, FinishedMS          int64
+	RecoverableFailures            int
+	PeakHeapBytes, PeakGoSysBytes  uint64
+	PeakDBBytes, PeakWALBytes      int64
+	PeakActiveQueue                int
+	RequestsAtStart, RequestsAtEnd int
+	Samples                        int
+}
+
+// Only durable transient failures may wait out an existing finite cooldown.
+// Unknown requests, access restrictions and storage/ownership failures stop.
+func (s *Store) workerCooldown(ctx context.Context, source string, result DispatchResult, dispatchErr error) (int64, error) {
+	var id string
+	rank := result.Ranking != nil && result.Ranking.State == "failed"
+	if rank {
+		id = result.Ranking.ID
+	} else if result.Deep != nil && result.Deep.Job != nil && result.Deep.Job.State == "failed" {
+		// A failed job snapshot is not enough: only the typed error emitted
+		// after successful durable settlement may be isolated here.
+		failure, ok := dispatchErr.(*deepJobFailure)
+		if !ok || failure.jobID != result.Deep.Job.ID || failure.reason != result.Deep.Job.Reason ||
+			result.Deep.Job.Source != source || result.Deep.Reason != failure.reason {
+			return 0, nil
+		}
+		id = result.Deep.Job.ID
+	}
+	if id == "" {
+		return 0, nil
+	}
+	var until int64
+	err := s.db.Query(ctx, func(c *sql.Conn) error {
+		g, err := readSourceGuard(ctx, c, source)
+		if err != nil {
+			return err
+		}
+		if g.blocked || g.blockUntil <= s.clock.Now().UnixMilli() || s.verifyHandoff(g) != nil {
+			return nil
+		}
+		var transient bool
+		q := "SELECT EXISTS(SELECT 1 FROM m01_request r WHERE r.source=? AND r.job_id=? AND r.id=? AND r.outcome='failed' AND (r.reason IN ('cross_page_order_drift','cross_page_identity_duplicate','reported_total_changed') OR r.http_status=429 OR r.http_status BETWEEN 500 AND 599 OR (r.http_status=0 AND r.reason='transport_error')))"
+		if !rank {
+			q = "SELECT EXISTS(SELECT 1 FROM m01_request r JOIN m01_deep_attempt a ON a.request_id=r.id WHERE r.source=? AND a.job_id=? AND r.id=? AND r.outcome='failed' AND (r.http_status=429 OR r.http_status BETWEEN 500 AND 599 OR (r.http_status=0 AND r.reason='transport_error') OR (r.source='binance_copy' AND r.http_status=200 AND r.reason='cross_page_duplicate' AND EXISTS(SELECT 1 FROM m01_payload p WHERE p.hash=r.response_hash) AND EXISTS(SELECT 1 FROM m01_deep_gap g WHERE g.job_id=a.job_id AND g.reason=r.reason))))"
+		}
+		if err := c.QueryRowContext(ctx, q, source, id, g.seal).Scan(&transient); err != nil {
+			return err
+		}
+		if transient {
+			until = g.blockUntil
+		}
+		return nil
+	})
+	return until, err
+}
+
+func (s *Store) workerSample(ctx context.Context, out *WorkerResult) error {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	out.PeakHeapBytes = max(out.PeakHeapBytes, m.HeapAlloc)
+	out.PeakGoSysBytes = max(out.PeakGoSysBytes, m.Sys)
+	if f, err := os.Stat(s.path); err == nil {
+		out.PeakDBBytes = max(out.PeakDBBytes, f.Size())
+	} else {
+		return err
+	}
+	if f, err := os.Stat(s.path + "-wal"); err == nil {
+		out.PeakWALBytes = max(out.PeakWALBytes, f.Size())
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	var n, active int
+	err := s.db.Query(ctx, func(c *sql.Conn) error {
+		if err := c.QueryRowContext(ctx, "SELECT count(*) FROM m01_request WHERE source=?", out.Source).Scan(&n); err != nil {
+			return err
+		}
+		return c.QueryRowContext(ctx, "SELECT count(*) FROM m01_deep_job WHERE source=? AND state IN ('pending','running','paused')", out.Source).Scan(&active)
+	})
+	if err != nil {
+		return err
+	}
+	if out.Samples == 0 {
+		out.RequestsAtStart = n
+	}
+	out.RequestsAtEnd = n
+	out.PeakActiveQueue = max(out.PeakActiveQueue, active)
+	out.Samples++
+	return nil
 }
 
 // RunWorker is opt-in, bounded and cancelable. Each source may use its own
@@ -485,34 +592,53 @@ type WorkerResult struct {
 // reservations. Never restart a failed batch automatically in a tight loop.
 func (s *Store) RunWorker(ctx context.Context, source string, limit, budget int, duration time.Duration, progress Progress, report func(DispatchResult)) (WorkerResult, error) {
 	out := WorkerResult{Source: source, StartedMS: s.clock.Now().UnixMilli()}
-	if duration < time.Minute || duration > 24*time.Hour || (source != Binance && source != Radar) || limit < 1 || limit > 100 || budget < 1 || budget > 100 {
-		return out, fmt.Errorf("worker duration 1m..24h, source and plan limits required")
+	if duration < time.Minute || duration > 72*time.Hour || (source != Binance && source != Radar) || limit < 1 || limit > 100 || budget < 1 || budget > 100 {
+		return out, fmt.Errorf("worker duration 1m..72h, source and plan limits required")
 	}
 	run, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
+	if err := s.workerSample(run, &out); err != nil {
+		return out, err
+	}
 	for run.Err() == nil {
-		result, err := s.Dispatch(run, source, limit, budget, progress)
+		result, err := s.Dispatch(ctx, source, limit, budget, progress)
 		out.Ticks++
 		out.LastReason = result.Reason
+		if result.Plan != nil {
+			out.PeakActiveQueue = max(out.PeakActiveQueue, result.Plan.ActiveBefore+len(result.Plan.Created))
+		}
 		if report != nil {
 			report(result)
 		}
 		wait := 8 * time.Second
 		if err != nil {
-			if run.Err() != nil {
+			if ctx.Err() != nil {
 				out.FinishedMS = s.clock.Now().UnixMilli()
 				out.LastReason = "worker_context_ended_during_dispatch"
 				return out, err
 			}
 			var deferred *WaitError
 			if !errors.As(err, &deferred) {
-				out.FinishedMS = s.clock.Now().UnixMilli()
-				return out, err
+				until, checkErr := s.workerCooldown(ctx, source, result, err)
+				if checkErr != nil || until == 0 {
+					out.FinishedMS = s.clock.Now().UnixMilli()
+					return out, errors.Join(err, checkErr)
+				}
+				out.RecoverableFailures++
+				out.LastReason = "persisted_transient_cooldown"
+				wait = max(wait, time.Duration(until-s.clock.Now().UnixMilli())*time.Millisecond)
+			} else {
+				wait = max(wait, time.Duration(deferred.UntilMS-s.clock.Now().UnixMilli())*time.Millisecond)
 			}
-			wait = max(wait, time.Duration(deferred.UntilMS-s.clock.Now().UnixMilli())*time.Millisecond)
 		}
 		if result.Deep != nil && result.Deep.Job != nil && result.Deep.Job.State == "pending" {
 			wait = max(wait, time.Duration(result.Deep.Job.DueMS-s.clock.Now().UnixMilli())*time.Millisecond)
+		}
+		if ctx.Err() == nil {
+			if err := s.workerSample(ctx, &out); err != nil {
+				out.FinishedMS = s.clock.Now().UnixMilli()
+				return out, err
+			}
 		}
 		// Wake periodically to observe new priority work; no busy polling.
 		timer := time.NewTimer(min(wait, time.Minute))
@@ -523,6 +649,10 @@ func (s *Store) RunWorker(ctx context.Context, source string, limit, budget int,
 		}
 	}
 	out.FinishedMS = s.clock.Now().UnixMilli()
-	out.LastReason = "worker_context_ended"
+	if ctx.Err() != nil {
+		out.LastReason = "worker_canceled"
+		return out, ctx.Err()
+	}
+	out.LastReason = "worker_duration_elapsed"
 	return out, nil
 }

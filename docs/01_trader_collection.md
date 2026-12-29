@@ -1,6 +1,6 @@
 # M01 交易员数据采集
 
-2026-12-17 · A V1.1–V1.2、B V1.3–V1.5 已合并；C V1.6–V1.7 真实小样本采集、独立预算、并行、增量、去重、门禁和动态调度验收达成（PR #16），待收尾CI及合并；D V1.8 全量集成验收与M03交接仍待实施。依赖：M00 已验收。
+2026-12-17 · A V1.1–V1.2、B V1.3–V1.5 已合并；C V1.6–V1.7 真实小样本采集、独立预算、并行、增量、去重、门禁和动态调度验收达成（PR #16 已合并）；D V1.8 集成验收工具/后台整改已实现，待真实运行和最终对账。依赖：M00 已验收。
 
 职责：Binance、911Quant、永久研究资格、排行榜、订单、仓位、资金、分页及调度。
 
@@ -477,3 +477,117 @@ go run ./cmd/gotrade m01 deep-audit $runtime $job
 C批以真实可验证能力的小样本采集、增量、独立来源限流、并行、去重、入队门禁及自动计划为范围达到退出门槛；最终全量数据底座验收仍归D。911Quant源返回历史范围未知或limited 的任务正确标partial，不推进完整历史水位；Binance预算不足的历史跟单者partial保留。没有真实未解决订单时间缺口，不为验收人为造生产缺口，分段修复及恢复由受控测试验证。资金流水/Smart Money无已证实的独立能力，未接入、未验收，不补造数据。逐字段金额/币种/时间口径的独立样本对照、旧库→档案→运行库端到端证据与去重范围、大规模长期调度及资源增长、真实强退/重启/限流恢复、备份恢复和备份后预算对账由D做最终集成验收；如有真实缺口须明确原因及处置，不能以CI代替实机。
 
 下一批按正式四批路线 D V1.8 集成验收与必要整改、M03原始证据交接；不提前关闭Issue #2。用户未启用常驻worker及排名计划，保持显式运行；不重建runtime、不清空外部guard/seal、不再运行旧程序。旧快照/紧凑库及备份、Stage、旧主/holdings/WAL和pre-C备份保留到最终对账后再决定清理。本次仅更新模块验收文档，不改公共契约/其他模块；00总控负责同步README/公共进度。
+
+## 2026-12-17 · D 批 V1.8 集中交付与最终验收（待本机）
+
+基线 main 3415e687b3b118365b19a89e8b6b472536a2453d，PR #16 已合并，C 批本机小样本及 push/PR CI 已通过。分支 feature/m01-integration-v1.8。此批不改变公共 schema、private runtime v2 DDL、旧 guard、历史证据、来源预算或授权政策；不新增 HTTP 接口、不启用真实交易。不使用开发环境的合成数据冒充真实验收。
+
+### 增量实现
+
+- `m01 audit <runtime> [compact]`：以只读连接及同一 SQLite 读事务检查完整性、外键、原始 payload SHA256、全部已提交排名页/排名项（含失败批已提交前缀）、逐 deep job 的请求/游标/原始 JSON pointer/内容哈希及首次修订来源时间、观察时间、引用、永久资格及实际首次证明；指定 compact 时重新计算档案 SHA256、lineage、import 与全部种子资格证明并核验，即运行库未覆盖或丢掉旧资格。以现有 A 批独立源→紧凑库核验为前提，不重复保存旧载荷。
+- 对每源持久记账逐项核对旧状态、旧请求 ID/时间及 live 请求顺序、滚动小时预算、端点上限、排名预留、实际间隔、最新数据库 seal，与旧项目外部持久 owner/seal 独立匹配。未知请求仍记账。报告 Issues、Gaps、每表行数/逻辑 SHA256、总逻辑 SHA256、Quiescent、SeedMatched、Guards。Complete 表示此次审计无发现错误且无 running/reserved，不代表已经采齐全部历史或当前允许联网；运行路径必须另验两源 HandoffVerified=true；非在线备份路径 HandoffVerified=false 属预期。禁止以此工具修改保护标记、重置预算或恢复资格。
+- `m01 compare <runtime> <snapshot>`：两份都先独立审计，再比所有真实表、字段类型、NULL/原始 BLOB 字节、逻辑主键顺序及 SQL schema/index 定义的确定性逻辑摘要；VACUUM INTO/恢复可改变文件字节，不要求文件哈希一致。必须先停全部写者，禁止两个不同时点的 live 快照假称同一状态，禁止恢复库接管在线 owner。
+- 自动 dispatch/worker：plan-limit 同时限制自动活动队列，人工 plan 保留单源1000上限；雷达名单在同 P1 优先，自动队列已满时保留一个名单刷新例外槽（总上限1000），避免名单过期导致所有详情失去准入。已暂停或不再授权的任务不发送；超出上限的人工队列不自动删除。P0 仍优先，观察和补采可能因核心预算不足而等待，不能解释为完成。
+- worker 显式 `--live`、1m–72h；到期不再开始下一 tick，正在执行的有界 tick 正常收尾（可稍超时），用户主动取消仍按既有租约/未知回执规则处理。仅已经持久化且外部 seal 校验正常、存在有限冷却的 429/5xx/transport_error 或已识别榜单跨页漂移失败可以等待后继续调度其他到期工作；不重试同一终态任务；永久封禁、未知失效、所有权错误、存储错误停机，不做绕过。统计每源 Ticks、RequestsAtStart/End（含旧历史，差值才为本次新增）、RecoverableFailures、Samples、PeakActiveQueue、采样峰值 Go heap/Go Sys、共享数据库及 WAL 文件字节数，Go Sys 不等于进程 RSS；压力及实际RSS由本机测量，不宣称合成测试为72h成果。
+- 不给未验证 Smart Money 或独立资金流水赋予授权；资金字段仍来自 detail/已有证据，历史源能力未知仍保留缺口。V1.8 不是 M03 标准化处理或策略开发。
+
+### 真实验收顺序（Windows PowerShell）
+
+先停旧采集器及所有 V2 写者，不重建数据库，不删除任何旧快照/Stage/compact/备份，不重复接管。使用完整路径及固定 ID，避免 PowerShell 换会话时变量为空。命令失败立即停止当前阶段。
+
+```powershell
+cd D:\Projects\go_trade_v2
+git fetch origin
+git switch feature/m01-integration-v1.8
+git pull --ff-only
+go test ./...
+go vet ./...
+go build ./...
+$runtime = (Resolve-Path "data/m01-runtime-20261216.db").Path
+$compact = (Resolve-Path "data/m01-business-compact-20261215.db").Path
+New-Item -ItemType Directory -Force audit-output | Out-Null
+go run ./cmd/gotrade m01 audit $runtime $compact |
+    Tee-Object audit-output/m01-D-before.json
+if ($LASTEXITCODE -ne 0) { throw "D baseline audit failed" }
+$a = Get-Content audit-output/m01-D-before.json -Raw | ConvertFrom-Json
+if (-not ($a.Complete -and $a.Quiescent -and $a.SeedMatched -and
+    $a.Guards.binance_copy.HandoffVerified -and $a.Guards.'911quant'.HandoffVerified)) {
+    throw "D evidence or ownership check failed"
+}
+$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$backup = "data/m01-D-backup-$stamp.db"
+$restored = "data/m01-D-restored-$stamp.db"
+go run ./cmd/gotrade db backup $runtime $backup
+if ($LASTEXITCODE -ne 0) { throw "Backup failed" }
+go run ./cmd/gotrade db restore $backup $restored
+if ($LASTEXITCODE -ne 0) { throw "Restore failed" }
+go run ./cmd/gotrade m01 compare $runtime $restored |
+    Tee-Object audit-output/m01-D-restore.json
+if ($LASTEXITCODE -ne 0) { throw "Restore mismatch" }
+```
+
+A 批独立迁移对账需要在最终报告复查：旧两库快照只读路径、Stage、compact、lineage legacy-go-trade-main；`legacy evidence-verify <main> <holdings> <stage> <compact> legacy-go-trade-main`。以已有 A 批真实精确分类、金额（-0.0 等价零语义明确）、时间、关联报告与 D 重新核验结果为依据，不以 D runtime audit 替代源到档案独立核验。若档案 SHA 不相符，停机核对，不用旧副本覆盖 runtime。实际完整报告可能耗时，应保留进度/结果，不中断 SQLite 检查。
+
+基线/恢复及 CI 通过后，用户确认开启72小时采集。建议用同一编译产物、分别两个进程。显式配置 Binance 排名每24h，既有 P0/间隔/预算保持。plan-limit 取 Binance 4（预算25页）、Radar 2（预算1页）为观察起始值，非固定产品需求。分别在两个终端执行（如先做1h冒烟，可将72h改1h；仍需之后完整72h实际报告）：
+
+```powershell
+cd D:\Projects\go_trade_v2
+$runtime = (Resolve-Path "data/m01-runtime-20261216.db").Path
+go build -o "$env:TEMP\gotrade-m01-v18.exe" ./cmd/gotrade
+& "$env:TEMP\gotrade-m01-v18.exe" m01 schedule $runtime 24h
+# Terminal A (Binance)
+& "$env:TEMP\gotrade-m01-v18.exe" m01 worker $runtime binance_copy 4 25 72h --live 2> audit-output/m01-D-binance-progress.log |
+    Tee-Object audit-output/m01-D-binance-worker.json
+# Terminal B (911Quant; repeat cd and resolve runtime, no second schedule)
+& "$env:TEMP\gotrade-m01-v18.exe" m01 worker $runtime 911quant 2 1 72h --live 2> audit-output/m01-D-radar-progress.log |
+    Tee-Object audit-output/m01-D-radar-worker.json
+```
+
+定时只读查看两个 deep-status、m01 status、进程 WorkingSet64/PrivateMemorySize64、CPU 与 DB/WAL/磁盘余量，避免高频全库 audit/备份干扰运行。必须保留 worker JSON 与日志、起止日期、实际请求增量、榜单发布数、资源曲线及 gaps。遇到访问限制立即停该源等合法恢复；不故意触发真实429、也不强行杀生产写者测试限流。自然断网、停机和重启以实际事件记录；受控故障/固定时钟回归单独记录，真实强退仅在确认安全并有独立验收要求时进行，seal不匹配不自动修复。72h结束后正常停所有写者，重跑 audit、备份、restore、compare 与旧档案独立核验；未发生的网络故障不能记为真实已验证。否则 D 未完成。
+
+### M03 交接入口（只读，待真实最终报告）
+
+| 证据 | M03 消费语义 |
+|---|---|
+| 格式2 compact m01_source_identity / m01_historical_proof、archive raw/revision/关联 | A 批已对账的旧历史；原始证据长期保存、稳定身份绑定；448332条 radar observation 由真实 response 与 record 链接核验，不再重复存原始响应 |
+| runtime m01_member | source+source_id 同一 archive stable_id；永久历史资格不能推断活跃或交易质量，待复核记录默认禁深采 |
+| m01_request / m01_payload | 实际预算与保存的原始响应；失败/unknown 不当成可用覆盖；相同响应按 SHA 去重 |
+| m01_rank_job/page/item / m01_source_status / m01_lifecycle_event | 仅 complete 发布是榜单观察；失败批仅原始证据；普通Top1000仅榜单字段 |
+| m01_deep_revision / m01_deep_observation | 稳定来源身份+类别+逻辑键+content_hash，首次指针和每次观察的 request/path，准确 JSON 字面值；source_time 与 observed_ms 区分 |
+| m01_deep_job/page/attempt/watermark/gap / m01_radar_status/activity/event | 成功分页、有限历史、缺口及活跃信息；只以已证明连续区间描述覆盖，雷达 partial 保留 |
+
+档案与 runtime 的原始证据不物理合并或相加作为唯一业务记录；跨库同一事件匹配、字段单位/币种/时间转换和资金口径，以及逐笔订单/仓位重建与数据质量归 M03。禁止用缺失金额补零、以观察时间代替未知来源时间、或把部分雷达历史当全量。M01 Issue #2 仅在实际报告、剩余差异的明确处置与 M03 交接达成后关闭，公共进度由总控协调。
+
+## 2026-12-18 · D 批 30 分钟实机结果与跨页异常隔离修复（PR #17）
+
+用户提供 12月17日终端完整输出：旧两库→Stage→compact 独立最终核验 Complete/SourceAndStageChecked/TargetIntegrityChecked=true，1963身份、476640原始证据、1530237修订、191历史资格、448332/448332雷达关联通过，无缺失/无效关联。无需重复 A–C 验收。D 双源30分钟冒烟从当地23:08:10开始；计划排名成功34页/1000行，来源报告总数9235–9237变化25页，排名健康。911Quant 按时结束30分钟、223 ticks/20新增请求、PeakActiveQueue=2；Binance 110 ticks/142新增请求、PeakActiveQueue=4，23:28:29因 cross_page_duplicate 退出（实际20分18.731秒，未通过30分钟）。采样进程内存峰值分别约24.16/23.22MB；未证明72h稳定。末次独立运行库审计 Complete/Quiescent/SeedMatched=true，3排名任务/79深采任务/2270排名项/5971观察核验；两源 HandoffVerified/LatestSealMatches=true、预算/间隔/未知请求均0。实际身份2285、历史资格220、核心113、观察100内24、观察1000外5、未知2143。缺口 cross_page_duplicate=1、page_budget_exhausted=2、radar_event_extent_unknown=4、radar_history_extent_unknown=12、radar_history_limited=5。以上均为用户本机日志，不是开发环境真实接口结果。
+
+根因：deepOnce 已事务保存 HTTP 200 跨页重复响应、失败回执和 gap，保留已提交前缀并不推进水位；但 RunWorker 的有限冷却允许列表仅包含深采 HTTP429/5xx/transport_error，未识别该已持久化数据漂移，导致整个进程退出。修复不修改解析/分页判定、schema、历史资格或请求限流：deepOnce 仅在成功提交且读取终态后返回内部 typed deepJobFailure；workerCooldown 验证错误类型、任务ID、来源及原因匹配，检查当前外部 handoff/seal、未封禁、已有未到期冷却和同一失败请求。仅额外允许 Binance HTTP200/cross_page_duplicate 且确有原始响应及同任务缺口的失败进入原有有限冷却流程；终态仍 failed，不直接重试同一任务，不清理历史、不提前推进水位。冷却后通过原调度/准入/预算继续其他到期工作。未知或数据库/所有权错误继续停机；手工 deep-tick/dispatch 仍显示任务失败。现有自动订单缺口修复和刷新周期不变。
+
+新增定向合成测试模拟跟单者31条两页、末页重复：核验保留30条已提交前缀、失败响应、扣费、gap、水位未推进、拒绝存储异常及跨来源/封禁错误、冷却期不发送、冷却后另一交易员正常完成、原任务不重试及最终审计。真实报错的具体 endpoint 需从运行库查证，不能仅凭日志断言是跟单者。此修复本轮 CI/本机回归待验证。下一步保留原 runtime、guard、schedule 和既有缺口，停旧版 worker 后拉取并重新编译，以同一运行库做双源30分钟针对性回归，结束独立 runtime audit；不重复旧库迁移、compact独立全量核验或已完成的备份恢复。72h 既定长时门槛若未实际执行则不能宣称通过，任何缩短由用户明确确认。PR #17/Issue #2 保持开放至最终验收。
+
+
+## 2026-12-29 · M01 产品1.0 集中整改需求与验收门槛（待开发）
+
+### 新实机证据与根因
+
+基线 `a771f1f`（PR #17）。用户 12月29日使用原 runtime 手动启动双源2h：Binance 运行 612.790 秒、40 ticks、新增71次请求（571→642）、退出1；911Quant 7200.001 秒、894 ticks、新增47次（187→234）、退出0。Binance 订单增量任务 24h 窗口、预算25页，第9页失败，前8页400条已独立回读；原报告总数1784，第9页 HTTP200、total=1786、50条。用户以只读 SQLite 和原 parseDeep 复现 `page total/length drift`，不是网络异常或上一轮 cross_page_duplicate。原始失败响应、已提交前缀、扣费和未解决 gap 保留，CoverageFromMS/ThroughMS 为 null。1784条即使数量稳定也至少需36页（50/页），25页预算无法完整覆盖。不得把退出1称为稳定性通过，勿重新迁移、清空 guard、覆盖运行库或手工推进水位。真实身份及原始响应仅保存在用户本机。
+
+### 集中交付范围（七项，一次代码/测试交付）
+
+1. 单交易员/端点数据异常隔离：HTTP200 且已持久结算、已知可归为该任务的数据一致性异常，记录终态、原始证据和缺口；有限冷却后继续其他获准任务。原失败不原地循环；来源业务授权/封禁、身份篡改风险、未知在途、数据库、seal/lease/所有权异常继续按既有保护停机或阻断。手工命令仍能观察任务错误。不得只改退出码。
+2. 解析诊断：持久保存稳定原因代码、解析阶段、端点、页码，以及安全的数值上下文（预期/实际 total、row count、窗口/游标），日志、状态与 audit 可追溯，旧 invalid_deep_response 保留可读。禁止日志/远程仓库泄漏原始响应、cookie、token 或真实身份。总数漂移和页长错误须分开，不因容忍漂移而伪造完整覆盖。
+3. 高频订单短窗及分段补采：最新增量与历史补缺分开，采集最新订单不等待长历史补缺；建议焦点池初始每5分钟轮询，短重叠窗口，并以实际分页吞吐自适应缩小历史片段。原始 orderUpdateTime 游标、跨页去重、同毫秒边界和请求预算仍核验。预算不足/漂移时保留原失败窗，从已证明完整子区间的并集判定还缺哪些；有界切分、最小窗口/重试上限及冷却，无法证明的片段维持 gap，不用部分页最大时间跳水位。不得因历史水位落后停止新鲜订单观察；新鲜观察与连续完整覆盖为不同指标，补采数据不得提前其首次可见时刻。
+4. 跟单者八排序首屏：跟单期限、保证金余额、总盈亏、总ROI，各 ASC/DESC，最多30条/页，每排序只取第1页。一个项目的同轮批次保留 sort/order、原始 request/response、起止、各页报告总数、预期/实际排序数、组合ID和修订；跨排序重复组合去重但保留各自观察，冲突不得静默覆盖。八页未齐显式 incomplete，采样不是全量，不推进完整跟单批水位，不用于总体盈利比例。可复用足够新鲜且已核验的完整批次（本地排序）而不重复请求；复筛候选按需抓取单种排序的完整分页，仍校验跨页一致性，预算耗尽明确 partial。旧接口固定提交1205fb3e（旧库只读）仅证实 DURATION / ALL_PNL / ALL_ROI 的 ASC/DESC，保证金余额的 sort 值待实际网页请求证据，禁止猜测或用其他排序伪造。
+5. 分层调度：榜单Top1000默认24h一次，只采榜单返回字段；当前Top100初筛低频（日级详情/历史仓位、建议6h订单、日级八排序采样，依据预算调整）；M04候选池最多30名（目标20–30但不足不补），按需完整跟单数据，满足当前授权。精选Top10最多10名由M04正式且当时已可用的版本名单提供，M01不自行评分/凑数，建议5分钟订单轮询、日级历史仓位核对，优先保留新鲜信号预算。长期观察池只包含曾入选/用户明确关注且具有已验证历史资格的身份，授权内建议订单和历史仓位24h、详情72h、跟单采样按需/周级；普通历史观察与归档仍按ADR-024。若要求归档后长期主动采集，M00须批准明确的有界例外、到期/撤销/审核及权限范围，不能由收藏、名单或手动作业绕过当前门禁。公开 positions 是历史仓位，不请求私有当前持仓；M03负责估算，未知不补零。
+6. 跨池单一调度队列/共享限流：来源+来源ID+规范能力为合并键，跟单排序批次附排序维度，订单子窗附时间范围；重叠池采用最高有效优先级/最快有效周期，无重复请求或另起守护器。保留已有 P0 榜单预留、单源排他、每页授权/租约/代次/预算/外部seal 检查；焦点实时订单先于普通深采，历史补缺低优先且有防饥饿约束，长分页每页可让出。现有 Binance 本地约束8秒、500/h、orders300/h、copiers60/h、ranking80/h、positions120/h、detail60/h 不上调（非官方限额）。8秒意味着理论最多450次/h，10人5分钟且每次1页需120 orders/h；100人每日八排序需800 copiers/day（平均33.3/h），copiers60/h 理论1440/day，剩余640页并非保证可用；候选完整批可能超过余额，按额度排队、跨日/过期标记，不承诺全员日更。911Quant保持独立已接管来源规则、不得拼进 Binance 排行或替代缺失事件。
+7. 缺口、覆盖及信号新鲜度统计：按来源/池/身份/能力提供应采/到期/完成/成功/失败/部分/未授权/限流、样本八排序完成数、完整批覆盖与未覆盖原因、订单已证明时间区间及未解 gap、最近成功及数据年龄、请求数和排队等待。订单 source event/update 时间、首次原始观察持久化时间及后续处理/发送时间分开；M01可测来源时间到首次可见的延迟 p50/p95、最大值及有效样本/未知/迟到数；无可靠来源时间不计算延迟，负值隔离。M06/M08/M09分段记录策略、发送、客户端送达延迟；M01不声称已测弹窗端到端时延。历史补采/重复观察不能产生过时的实时首次信号。
+
+上述周期是建议的初始测试配置，不是已测SLA。M01按当前授权实施；与M03 `feature/m03-governance-v3.1`、交接 `docs/m03-handoff-1-0`、M04 `feature/m04-product-1.0` 协调样本/全量/名单可用时间语义。M03目前冻结输入要求 runtime v2；若需新 private runtime 版本或额外稳定字段，先由M00协调兼容、审计及下游适配，原始证据/旧库/seed/guard不变，不擅自改其他模块。M04现有正式消费约束和最新批失效不回退规则继续保留；实际八排序证据和正式名单未就绪前不假称Top10已监控，不把合成数据变成真实选择。
+
+### 验收与交付状态
+
+- 受控测试必须复现 1784→1786、第9页、前8页400条的等价样本，证明失败记录/具体解析原因/原始证据/缺口/水位不变、冷却后其他交易员成功、隔离不放宽安全停机；验证高频短窗、预算耗尽、分段补缺、同毫秒边界、无重叠/遗漏证明、历史与实时并存、恢复幂等。
+- 验证八排序请求真实参数和1页限制、同轮丢页/冲突/重复、样本与完整严格隔离；池重叠、移除/过期/撤权、旧任务、手工入口与跨进程预算；合成时钟/缺失源时间的延迟及覆盖率统计，旧 runtime 备份及只读审计兼容，Go tests/vet/build/双平台CI真实通过后才安排本机。
+- 本机按同一个新版二进制和原runtime（先正常停止全部写者、在线备份并核对guard），先短时受控实际采集与 audit，再统一进行M01双源长时稳定性，M02如并行须遵循共享网络契约。先前 A–C 迁移与真实样本无需重跑；D最终稳定性报告尚未完成，不将30分钟或2小时冒烟视为72小时。若修改运行格式，备份/恢复与下游读取需额外验证。
+- 本记录仅为集中需求、真实故障及拟验收方案；代码、测试、真实采集与功能交付均未完成。保证金排序参数证据和跨模块授权/兼容协调为本批显式待办。目前不应重复运行旧Binance worker尝试修复；保留原库与日志，独立Radar正常完成记录不抹去。Issue #2/PR #17保持开放，不修改main或其他模块。
